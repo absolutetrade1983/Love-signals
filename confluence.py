@@ -1,0 +1,272 @@
+"""5-of-10 indicator confluence engine for the 'Confluence Trade' box.
+
+Pure logic (no Streamlit imports) so it can be tested on its own.
+A trade fires only when at least CONFLUENCE_MIN_VOTES indicators point the
+same way on the 15-min spot candles (plus OI/max-pain/futures where given).
+"""
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+import config
+from price_action import detect_structure
+
+STORE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "confluence_trades.json")
+TICK = 0.05
+
+
+def _tick(x: float) -> float:
+    return round(round(x / TICK) * TICK, 2)
+
+
+def _rsi(close: pd.Series, n: int = 14) -> pd.Series:
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    rsi = 100 - 100 / (1 + rs)
+    # no losses at all in the window -> RSI is 100 (pure uptrend)
+    return rsi.mask((loss == 0) & (gain > 0), 100.0)
+
+
+def _ema(s: pd.Series, span: int) -> pd.Series:
+    return s.ewm(span=span, adjust=False).mean()
+
+
+# ----------------------------------------------------------------------
+# 1) Indicator votes: +1 bullish, -1 bearish, 0 neutral / no data
+# ----------------------------------------------------------------------
+def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
+                       spot: float = 0.0, max_pain: float = 0.0,
+                       futures_basis_pct: float = None,
+                       min_votes: int = None) -> dict:
+    min_votes = config.CONFLUENCE_MIN_VOTES if min_votes is None else min_votes
+    empty = {"direction": None, "bull": 0, "bear": 0, "votes": [], "reason": ""}
+    if candles is None or len(candles) < 30:
+        empty["reason"] = "15-min candles kam hain (30 chahiye)"
+        return empty
+
+    df = candles.copy()
+    close = df["close"]
+    last = float(close.iloc[-1])
+    votes = []  # (name, vote, detail)
+
+    # 1. Price action: HH/HL = bullish, LH/LL = bearish
+    st_ = detect_structure(df).get("structure", "UNCLEAR")
+    v = 1 if "BULLISH" in st_ else -1 if "BEARISH" in st_ else 0
+    votes.append(("Price action (HH/HL / LH/LL)", v, st_))
+
+    # 2. Higher high / lower low: last close breaks the previous 10-candle range
+    prior = df.iloc[-11:-1]
+    if len(prior) >= 10:
+        v = 1 if last > prior["high"].max() else -1 if last < prior["low"].min() else 0
+        detail = f"close {last:,.0f} vs range {prior['low'].min():,.0f}-{prior['high'].max():,.0f}"
+    else:
+        v, detail = 0, "data kam"
+    votes.append(("Higher high / lower low breakout", v, detail))
+
+    # 3. EMA 9 vs EMA 21
+    e9, e21 = _ema(close, 9).iloc[-1], _ema(close, 21).iloc[-1]
+    v = 1 if e9 > e21 else -1 if e9 < e21 else 0
+    votes.append(("EMA 9 vs EMA 21", v, f"{e9:,.0f} / {e21:,.0f}"))
+
+    # 4. Price vs EMA 50
+    e50 = _ema(close, 50).iloc[-1]
+    v = 1 if last > e50 else -1
+    votes.append(("Price vs EMA 50", v, f"{last:,.0f} vs {e50:,.0f}"))
+
+    # 5. RSI(14)
+    rsi = _rsi(close).iloc[-1]
+    if pd.isna(rsi):
+        v = 0
+    else:
+        v = 1 if rsi > 55 else -1 if rsi < 45 else 0
+    votes.append(("RSI (14)", v, "n/a" if pd.isna(rsi) else f"{rsi:.1f}"))
+
+    # 6. MACD histogram (12, 26, 9)
+    macd = _ema(close, 12) - _ema(close, 26)
+    hist = (macd - _ema(macd, 9)).iloc[-1]
+    v = 1 if hist > 0 else -1 if hist < 0 else 0
+    votes.append(("MACD histogram", v, f"{hist:+.2f}"))
+
+    # 7. Momentum: majority of last 3 candles green or red
+    last3 = df.tail(3)
+    green = int((last3["close"] > last3["open"]).sum())
+    v = 1 if green >= 2 else -1
+    votes.append(("Last 3 candles momentum", v, f"{green}/3 green"))
+
+    # 8. PCR (OI)
+    if pcr_oi is None:
+        v, detail = 0, "N/A"
+    else:
+        v = 1 if pcr_oi > 1.1 else -1 if pcr_oi < 0.9 else 0
+        detail = f"PCR {pcr_oi:.2f}"
+    votes.append(("PCR (OI)", v, detail))
+
+    # 9. Spot vs max pain (spot below max pain = pull-up = bullish)
+    if max_pain and max_pain > 0 and spot > 0:
+        d = (spot - max_pain) / max_pain * 100
+        v = 1 if d < -0.2 else -1 if d > 0.2 else 0
+        detail = f"spot {d:+.2f}% from max pain {max_pain:,.0f}"
+    else:
+        v, detail = 0, "N/A"
+    votes.append(("Spot vs Max Pain", v, detail))
+
+    # 10. Futures basis
+    if futures_basis_pct is None:
+        v, detail = 0, "N/A"
+    else:
+        v = 1 if futures_basis_pct > 0.1 else -1 if futures_basis_pct < -0.1 else 0
+        detail = f"basis {futures_basis_pct:+.3f}%"
+    votes.append(("Futures basis", v, detail))
+
+    bull = sum(1 for _, v, _ in votes if v > 0)
+    bear = sum(1 for _, v, _ in votes if v < 0)
+    direction = None
+    if bull >= min_votes and bull > bear:
+        direction = "BULLISH"
+    elif bear >= min_votes and bear > bull:
+        direction = "BEARISH"
+
+    return {"direction": direction, "bull": bull, "bear": bear,
+            "votes": votes, "reason": ""}
+
+
+# ----------------------------------------------------------------------
+# 2) Strike + premium levels
+# ----------------------------------------------------------------------
+def pick_strike(direction: str, spot: float, strike_step: int,
+                mode: str = "ATM") -> tuple[str, int]:
+    """BULLISH -> CE, BEARISH -> PE. mode: ATM / ITM1 / OTM1."""
+    atm = int(round(spot / strike_step) * strike_step)
+    off = {"ITM1": -strike_step, "ATM": 0, "OTM1": strike_step}.get(mode, 0)
+    if direction == "BULLISH":
+        return "CE", atm + off          # ITM call = strike below spot
+    return "PE", atm - off              # ITM put = strike above spot
+
+
+def premium_levels(entry: float, sl_pct: float, rr: float, t1_r: float) -> dict:
+    entry = _tick(entry)
+    sl = _tick(entry * (1 - sl_pct))
+    risk = round(entry - sl, 2)
+    return {
+        "entry": entry,
+        "sl": sl,
+        "risk": risk,
+        "t1": _tick(entry + t1_r * risk),
+        "t2": _tick(entry + rr * risk),
+    }
+
+
+# ----------------------------------------------------------------------
+# 3) Store (active trade + old trades), saved to confluence_trades.json
+# ----------------------------------------------------------------------
+def load_store(path: str = STORE_PATH) -> dict:
+    store = {"active": None, "history": [], "prev_dir": None, "last_closed_ts": 0.0}
+    try:
+        with open(path, encoding="utf-8") as f:
+            saved = json.load(f)
+        for k in store:
+            if k in saved:
+                store[k] = saved[k]
+    except Exception:
+        pass
+    return store
+
+
+def save_store(store: dict, path: str = STORE_PATH):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(store, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _close(store: dict, outcome: str, exit_price: float, now_ts: float, now_str: str) -> dict:
+    stt = store["active"]
+    if stt.get("t1_hit") and "TARGET" not in outcome:
+        outcome += " (T1 pehle hit hua tha)"
+    rec = dict(stt)
+    rec.update({
+        "outcome": outcome,
+        "exit_price": round(exit_price, 2),
+        "pnl_unit": round(exit_price - stt["entry"], 2),
+        "closed_at": now_str,
+        "closed_ts": now_ts,
+    })
+    store["history"] = (store["history"] + [rec])[-200:]
+    store["active"] = None
+    store["last_closed_ts"] = now_ts
+    return rec
+
+
+def _check_active(store: dict, ltp: float, now_ts: float, now_str: str,
+                  signal_dir: str = None):
+    stt = store.get("active")
+    if not stt:
+        return None
+    if ltp and ltp > 0:
+        stt["last_ltp"] = ltp
+        if ltp <= stt["sl"]:
+            return _close(store, "SL HIT", stt["sl"], now_ts, now_str)
+        if ltp >= stt["t2"]:
+            return _close(store, "TARGET 2 HIT", stt["t2"], now_ts, now_str)
+        if ltp >= stt["t1"] and not stt.get("t1_hit"):
+            stt["t1_hit"], stt["t1_time"] = True, now_str
+        if signal_dir and signal_dir != stt["direction"]:
+            return _close(store, "SIGNAL FLIP (ulta confluence)", ltp, now_ts, now_str)
+    if now_ts >= stt["exit_ts"]:
+        return _close(store, "TIME EXPIRED", stt.get("last_ltp", stt["entry"]), now_ts, now_str)
+    return None
+
+
+def step(store: dict, *, direction: str, spot: float, strike_step: int,
+         lookup, votes_text: str, now: pd.Timestamp, in_window: bool) -> list:
+    """Advance the trade state by one refresh.
+
+    lookup(opt, strike) -> current premium (0 if not in chain).
+    Returns a list of events: ("opened", trade) or ("closed", trade_record).
+    A new trade opens only on a FRESH trigger (direction changed from the
+    last refresh), when no trade is active, inside the entry window, and
+    after the cooldown since the last close. So one signal = one trade.
+    """
+    now_ts, now_str = now.timestamp(), now.strftime("%H:%M:%S")
+    events = []
+    prev = store.get("prev_dir")
+    store["prev_dir"] = direction
+    changed = prev != direction
+
+    stt = store.get("active")
+    if stt:
+        rec = _check_active(store, lookup(stt["opt"], stt["strike"]), now_ts,
+                            now_str, signal_dir=direction)
+        if rec:
+            events.append(("closed", rec))
+            changed = True
+
+    gap_ok = now_ts - store.get("last_closed_ts", 0.0) >= config.CONFLUENCE_COOLDOWN_MIN * 60
+    if (store.get("active") is None and direction and in_window
+            and direction != prev and gap_ok):
+        opt, strike = pick_strike(direction, spot, strike_step, config.CONFLUENCE_STRIKE)
+        entry = lookup(opt, strike)
+        if entry > 0:
+            lv = premium_levels(entry, config.CONFLUENCE_SL_PCT,
+                                config.CONFLUENCE_RR, config.CONFLUENCE_T1_R)
+            exit_dt = now + pd.Timedelta(minutes=config.CONFLUENCE_HOLD_MIN)
+            store["active"] = {
+                "opt": opt, "strike": float(strike), "direction": direction,
+                "entry": lv["entry"], "sl": lv["sl"], "t1": lv["t1"], "t2": lv["t2"],
+                "risk": lv["risk"], "votes": votes_text,
+                "created_at": now.strftime("%d %b %H:%M:%S"),
+                "created_ts": now_ts,
+                "exit_by": exit_dt.strftime("%H:%M"), "exit_ts": exit_dt.timestamp(),
+                "t1_hit": False, "t1_time": "", "last_ltp": entry,
+            }
+            events.append(("opened", store["active"]))
+            changed = True
+
+    if changed:
+        save_store(store)
+    return events
