@@ -11,6 +11,13 @@ CACHE_ERR_SEC = 60      # error: 1 minute baad dobara try
 _cache = {}
 
 
+def _extract_json(text: str) -> dict:
+    start, end = text.find("{"), text.rfind("}") + 1
+    if start == -1 or end == 0:
+        raise ValueError(f"JSON nahi mila: {text[:120]!r}")
+    return json.loads(text[start:end])
+
+
 def ai_trade_check(symbol: str, indicators: dict) -> dict:
     now = time.time()
     hit = _cache.get(symbol)
@@ -39,15 +46,17 @@ Sirf JSON mein jawab do, koi extra text nahi:
             json={
                 "model": config.NVIDIA_MODEL,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 400,
+                "max_tokens": 1500,   # reasoning models ke liye jagah
                 "temperature": 0.2,
             },
-            timeout=60,
+            timeout=90,
         )
         r.raise_for_status()
-        text = r.json()["choices"][0]["message"]["content"]
-        start, end = text.find("{"), text.rfind("}") + 1
-        data = json.loads(text[start:end])
+        choice = r.json()["choices"][0]
+        text = (choice.get("message") or {}).get("content") or ""
+        if not text.strip():
+            raise ValueError(f"model ne khali jawab diya (finish_reason={choice.get('finish_reason')})")
+        data = _extract_json(text)
         ttl = CACHE_OK_SEC
     except Exception as e:
         data = {"verdict": "WAIT", "confidence": 0,
