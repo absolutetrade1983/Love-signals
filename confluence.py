@@ -130,16 +130,18 @@ def pick_strike(direction: str, spot: float, strike_step: int,
     return "PE", atm - off
 
 
-def premium_levels(entry: float, sl_pct: float, rr: float, t1_r: float) -> dict:
+def premium_levels(entry: float, sl_points: float, t1_points: float,
+                   t2_points: float) -> dict:
+    """Fixed option-premium levels: small SL, wider absolute-point targets."""
     entry = _tick(entry)
-    sl = _tick(entry * (1 - sl_pct))
+    sl = _tick(max(TICK, entry - max(TICK, float(sl_points))))
     risk = round(entry - sl, 2)
     return {
         "entry": entry,
         "sl": sl,
         "risk": risk,
-        "t1": _tick(entry + t1_r * risk),
-        "t2": _tick(entry + rr * risk),
+        "t1": _tick(entry + max(TICK, float(t1_points))),
+        "t2": _tick(entry + max(float(t1_points), float(t2_points))),
     }
 
 
@@ -200,6 +202,8 @@ def _check_active(store: dict, ltp: float, now_ts: float, now_str: str,
             return _close(store, "TARGET 2 HIT", stt["t2"], now_ts, now_str)
         if ltp >= stt["t1"] and not stt.get("t1_hit"):
             stt["t1_hit"], stt["t1_time"] = True, now_str
+            # After T1, protect the position: move SL to entry (break-even).
+            stt["sl"] = max(float(stt["sl"]), float(stt["entry"]))
         if signal_dir and signal_dir != stt["direction"]:
             return _close(store, "SIGNAL FLIP (ulta confluence)", ltp, now_ts, now_str)
     if now_ts >= stt["exit_ts"]:
@@ -226,17 +230,6 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
             events.append(("closed", rec))
 
     gap_ok = now_ts - store.get("last_closed_ts", 0.0) >= config.CONFLUENCE_COOLDOWN_MIN * 60
-
-    # Re-arm a persistent, still-valid direction after a completed trade.
-    # Previously pending_dir was cleared when a trade opened and never restored
-    # after SL/target/time exit unless the indicator direction first changed.
-    # That made every later same-direction setup look like a duplicate forever.
-    if (store.get("active") is None
-            and store.get("pending_dir") is None
-            and direction
-            and store.get("last_closed_ts", 0.0) > 0):
-        store["pending_dir"] = direction
-
     pending = store.get("pending_dir")
     if store.get("active") is None and pending and pending == direction:
         if not in_window:
@@ -249,8 +242,9 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
             opt, strike = pick_strike(direction, spot, strike_step, config.CONFLUENCE_STRIKE)
             entry = lookup(opt, strike)
             if entry > 0:
-                lv = premium_levels(entry, config.CONFLUENCE_SL_PCT,
-                                    config.CONFLUENCE_RR, config.CONFLUENCE_T1_R)
+                lv = premium_levels(entry, config.CONFLUENCE_SL_POINTS,
+                                    config.CONFLUENCE_T1_POINTS,
+                                    config.CONFLUENCE_T2_POINTS)
                 exit_dt = now + pd.Timedelta(minutes=config.CONFLUENCE_HOLD_MIN)
                 store["active"] = {
                     "opt": opt, "strike": float(strike), "direction": direction,
