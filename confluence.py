@@ -27,7 +27,6 @@ def _rsi(close: pd.Series, n: int = 14) -> pd.Series:
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
     rsi = 100 - 100 / (1 + rs)
-    # no losses at all in the window -> RSI is 100 (pure uptrend)
     return rsi.mask((loss == 0) & (gain > 0), 100.0)
 
 
@@ -35,9 +34,6 @@ def _ema(s: pd.Series, span: int) -> pd.Series:
     return s.ewm(span=span, adjust=False).mean()
 
 
-# ----------------------------------------------------------------------
-# 1) Indicator votes: +1 bullish, -1 bearish, 0 neutral / no data
-# ----------------------------------------------------------------------
 def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
                        spot: float = 0.0, max_pain: float = 0.0,
                        futures_basis_pct: float = None,
@@ -51,14 +47,12 @@ def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
     df = candles.copy()
     close = df["close"]
     last = float(close.iloc[-1])
-    votes = []  # (name, vote, detail)
+    votes = []
 
-    # 1. Price action: HH/HL = bullish, LH/LL = bearish
     st_ = detect_structure(df).get("structure", "UNCLEAR")
     v = 1 if "BULLISH" in st_ else -1 if "BEARISH" in st_ else 0
     votes.append(("Price action (HH/HL / LH/LL)", v, st_))
 
-    # 2. Higher high / lower low: last close breaks the previous 10-candle range
     prior = df.iloc[-11:-1]
     if len(prior) >= 10:
         v = 1 if last > prior["high"].max() else -1 if last < prior["low"].min() else 0
@@ -67,17 +61,14 @@ def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
         v, detail = 0, "data kam"
     votes.append(("Higher high / lower low breakout", v, detail))
 
-    # 3. EMA 9 vs EMA 21
     e9, e21 = _ema(close, 9).iloc[-1], _ema(close, 21).iloc[-1]
     v = 1 if e9 > e21 else -1 if e9 < e21 else 0
     votes.append(("EMA 9 vs EMA 21", v, f"{e9:,.0f} / {e21:,.0f}"))
 
-    # 4. Price vs EMA 50
     e50 = _ema(close, 50).iloc[-1]
     v = 1 if last > e50 else -1
     votes.append(("Price vs EMA 50", v, f"{last:,.0f} vs {e50:,.0f}"))
 
-    # 5. RSI(14)
     rsi = _rsi(close).iloc[-1]
     if pd.isna(rsi):
         v = 0
@@ -85,19 +76,16 @@ def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
         v = 1 if rsi > 55 else -1 if rsi < 45 else 0
     votes.append(("RSI (14)", v, "n/a" if pd.isna(rsi) else f"{rsi:.1f}"))
 
-    # 6. MACD histogram (12, 26, 9)
     macd = _ema(close, 12) - _ema(close, 26)
     hist = (macd - _ema(macd, 9)).iloc[-1]
     v = 1 if hist > 0 else -1 if hist < 0 else 0
     votes.append(("MACD histogram", v, f"{hist:+.2f}"))
 
-    # 7. Momentum: majority of last 3 candles green or red
     last3 = df.tail(3)
     green = int((last3["close"] > last3["open"]).sum())
     v = 1 if green >= 2 else -1
     votes.append(("Last 3 candles momentum", v, f"{green}/3 green"))
 
-    # 8. PCR (OI)
     if pcr_oi is None:
         v, detail = 0, "N/A"
     else:
@@ -105,7 +93,6 @@ def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
         detail = f"PCR {pcr_oi:.2f}"
     votes.append(("PCR (OI)", v, detail))
 
-    # 9. Spot vs max pain (spot below max pain = pull-up = bullish)
     if max_pain and max_pain > 0 and spot > 0:
         d = (spot - max_pain) / max_pain * 100
         v = 1 if d < -0.2 else -1 if d > 0.2 else 0
@@ -114,7 +101,6 @@ def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
         v, detail = 0, "N/A"
     votes.append(("Spot vs Max Pain", v, detail))
 
-    # 10. Futures basis
     if futures_basis_pct is None:
         v, detail = 0, "N/A"
     else:
@@ -134,17 +120,14 @@ def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
             "votes": votes, "reason": ""}
 
 
-# ----------------------------------------------------------------------
-# 2) Strike + premium levels
-# ----------------------------------------------------------------------
 def pick_strike(direction: str, spot: float, strike_step: int,
                 mode: str = "ATM") -> tuple[str, int]:
     """BULLISH -> CE, BEARISH -> PE. mode: ATM / ITM1 / OTM1."""
     atm = int(round(spot / strike_step) * strike_step)
     off = {"ITM1": -strike_step, "ATM": 0, "OTM1": strike_step}.get(mode, 0)
     if direction == "BULLISH":
-        return "CE", atm + off          # ITM call = strike below spot
-    return "PE", atm - off              # ITM put = strike above spot
+        return "CE", atm + off
+    return "PE", atm - off
 
 
 def premium_levels(entry: float, sl_pct: float, rr: float, t1_r: float) -> dict:
@@ -160,17 +143,19 @@ def premium_levels(entry: float, sl_pct: float, rr: float, t1_r: float) -> dict:
     }
 
 
-# ----------------------------------------------------------------------
-# 3) Store (active trade + old trades), saved to confluence_trades.json
-# ----------------------------------------------------------------------
 def load_store(path: str = STORE_PATH) -> dict:
-    store = {"active": None, "history": [], "prev_dir": None, "last_closed_ts": 0.0}
+    store = {"active": None, "history": [], "prev_dir": None,
+             "pending_dir": None, "last_opened_dir": None,
+             "last_block_reason": "", "last_closed_ts": 0.0}
     try:
         with open(path, encoding="utf-8") as f:
             saved = json.load(f)
         for k in store:
             if k in saved:
                 store[k] = saved[k]
+        if ("pending_dir" not in saved and not store.get("active")
+                and not store.get("history") and store.get("prev_dir")):
+            store["pending_dir"] = store["prev_dir"]
     except Exception:
         pass
     return store
@@ -224,19 +209,14 @@ def _check_active(store: dict, ltp: float, now_ts: float, now_str: str,
 
 def step(store: dict, *, direction: str, spot: float, strike_step: int,
          lookup, votes_text: str, now: pd.Timestamp, in_window: bool) -> list:
-    """Advance the trade state by one refresh.
-
-    lookup(opt, strike) -> current premium (0 if not in chain).
-    Returns a list of events: ("opened", trade) or ("closed", trade_record).
-    A new trade opens only on a FRESH trigger (direction changed from the
-    last refresh), when no trade is active, inside the entry window, and
-    after the cooldown since the last close. So one signal = one trade.
-    """
+    """Advance the trade state and retry an unfilled confluence signal."""
     now_ts, now_str = now.timestamp(), now.strftime("%H:%M:%S")
     events = []
     prev = store.get("prev_dir")
+
+    if direction != prev:
+        store["pending_dir"] = direction
     store["prev_dir"] = direction
-    changed = prev != direction
 
     stt = store.get("active")
     if stt:
@@ -244,29 +224,44 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
                             now_str, signal_dir=direction)
         if rec:
             events.append(("closed", rec))
-            changed = True
 
     gap_ok = now_ts - store.get("last_closed_ts", 0.0) >= config.CONFLUENCE_COOLDOWN_MIN * 60
-    if (store.get("active") is None and direction and in_window
-            and direction != prev and gap_ok):
-        opt, strike = pick_strike(direction, spot, strike_step, config.CONFLUENCE_STRIKE)
-        entry = lookup(opt, strike)
-        if entry > 0:
-            lv = premium_levels(entry, config.CONFLUENCE_SL_PCT,
-                                config.CONFLUENCE_RR, config.CONFLUENCE_T1_R)
-            exit_dt = now + pd.Timedelta(minutes=config.CONFLUENCE_HOLD_MIN)
-            store["active"] = {
-                "opt": opt, "strike": float(strike), "direction": direction,
-                "entry": lv["entry"], "sl": lv["sl"], "t1": lv["t1"], "t2": lv["t2"],
-                "risk": lv["risk"], "votes": votes_text,
-                "created_at": now.strftime("%d %b %H:%M:%S"),
-                "created_ts": now_ts,
-                "exit_by": exit_dt.strftime("%H:%M"), "exit_ts": exit_dt.timestamp(),
-                "t1_hit": False, "t1_time": "", "last_ltp": entry,
-            }
-            events.append(("opened", store["active"]))
-            changed = True
+    pending = store.get("pending_dir")
+    if store.get("active") is None and pending and pending == direction:
+        if not in_window:
+            store["last_block_reason"] = "Entry window ke bahar — signal pending hai"
+        elif not gap_ok:
+            remaining = max(0, int(config.CONFLUENCE_COOLDOWN_MIN * 60 -
+                                  (now_ts - store.get("last_closed_ts", 0.0))))
+            store["last_block_reason"] = f"Cooldown active — {remaining}s baaki"
+        else:
+            opt, strike = pick_strike(direction, spot, strike_step, config.CONFLUENCE_STRIKE)
+            entry = lookup(opt, strike)
+            if entry > 0:
+                lv = premium_levels(entry, config.CONFLUENCE_SL_PCT,
+                                    config.CONFLUENCE_RR, config.CONFLUENCE_T1_R)
+                exit_dt = now + pd.Timedelta(minutes=config.CONFLUENCE_HOLD_MIN)
+                store["active"] = {
+                    "opt": opt, "strike": float(strike), "direction": direction,
+                    "entry": lv["entry"], "sl": lv["sl"], "t1": lv["t1"], "t2": lv["t2"],
+                    "risk": lv["risk"], "votes": votes_text,
+                    "created_at": now.strftime("%d %b %H:%M:%S"),
+                    "created_ts": now_ts,
+                    "exit_by": exit_dt.strftime("%H:%M"), "exit_ts": exit_dt.timestamp(),
+                    "t1_hit": False, "t1_time": "", "last_ltp": entry,
+                }
+                events.append(("opened", store["active"]))
+                store["pending_dir"] = None
+                store["last_opened_dir"] = direction
+                store["last_block_reason"] = ""
+            else:
+                store["last_block_reason"] = f"Option premium unavailable: {opt} {strike} — next refresh par retry hoga"
+    elif not direction:
+        store["last_block_reason"] = "5+ same-direction indicator votes nahi hain"
+    elif store.get("active") is not None:
+        store["last_block_reason"] = "Ek trade already active hai"
+    elif store.get("pending_dir") is None:
+        store["last_block_reason"] = "Same signal par duplicate entry roki gayi hai"
 
-    if changed:
-        save_store(store)
+    save_store(store)
     return events
