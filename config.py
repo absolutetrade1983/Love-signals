@@ -83,9 +83,11 @@ QUICK_ENTRY_END = _get_secret("QUICK_ENTRY_END", "14:45")      # no new trade af
 # 5-of-10 indicator confluence trade box
 CONFLUENCE_MIN_VOTES = int(_get_secret("CONFLUENCE_MIN_VOTES", "5"))   # indicators that must agree
 CONFLUENCE_STRIKE = _get_secret("CONFLUENCE_STRIKE", "ATM")            # ATM / ITM1 / OTM1
-CONFLUENCE_SL_PCT = float(_get_secret("CONFLUENCE_SL_PCT", "0.20"))    # premium SL 20% below entry
-CONFLUENCE_T1_R = float(_get_secret("CONFLUENCE_T1_R", "1.0"))         # Target 1 = 1x risk
-CONFLUENCE_RR = float(_get_secret("CONFLUENCE_RR", "2.0"))             # Target 2 = 2x risk
+# Fixed option-premium levels for the Confluence Trade box.
+# Targets are absolute premium points above entry; SL is points below entry.
+CONFLUENCE_SL_POINTS = float(_get_secret("CONFLUENCE_SL_POINTS", "6.0"))
+CONFLUENCE_T1_POINTS = float(_get_secret("CONFLUENCE_T1_POINTS", "15.0"))
+CONFLUENCE_T2_POINTS = float(_get_secret("CONFLUENCE_T2_POINTS", "20.0"))
 CONFLUENCE_HOLD_MIN = int(_get_secret("CONFLUENCE_HOLD_MIN", "30"))    # max hold (minutes)
 CONFLUENCE_COOLDOWN_MIN = int(_get_secret("CONFLUENCE_COOLDOWN_MIN", "10"))  # gap after a close
 CONFLUENCE_ENTRY_START = _get_secret("CONFLUENCE_ENTRY_START", "09:20")
