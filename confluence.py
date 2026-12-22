@@ -226,6 +226,17 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
             events.append(("closed", rec))
 
     gap_ok = now_ts - store.get("last_closed_ts", 0.0) >= config.CONFLUENCE_COOLDOWN_MIN * 60
+
+    # Re-arm a persistent, still-valid direction after a completed trade.
+    # Previously pending_dir was cleared when a trade opened and never restored
+    # after SL/target/time exit unless the indicator direction first changed.
+    # That made every later same-direction setup look like a duplicate forever.
+    if (store.get("active") is None
+            and store.get("pending_dir") is None
+            and direction
+            and store.get("last_closed_ts", 0.0) > 0):
+        store["pending_dir"] = direction
+
     pending = store.get("pending_dir")
     if store.get("active") is None and pending and pending == direction:
         if not in_window:
