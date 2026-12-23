@@ -2727,7 +2727,7 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
             structure=structure,
         )
 
-        # Collapsible sections
+                # Collapsible sections — render only once
         with st.expander("Trade Signal", expanded=True):
             render_signal_dashboard(signal)
 
@@ -2742,21 +2742,16 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
                 "composite_signal": signal,
             }
 
+            ai = ai_trade_check(profile.get("name", "NIFTY 50"), ai_input)
 
-        # Collapsible sections
-        with st.expander("Trade Signal", expanded=True):
-            render_signal_dashboard(signal)
-
-        with st.expander("🤖 AI Trade Check", expanded=True):
-            ai_input = {
-                "spot": live_spot_ltp,
-                "pcr_oi": pcr_data.get("pcr_oi"),
-                "max_pain": max_pain,
-                "trend": trend,
-                "structure": structure,
-                "iv_context": iv_ctx,
-                "composite_signal": signal,
-            }
+            st.markdown(
+                f"**Verdict:** {ai.get('verdict', 'WAIT')}  |  "
+                f"**Confidence:** {ai.get('confidence', 0)}%"
+            )
+            st.write(ai.get("reason", ""))
+            st.caption(
+                ai.get("disclaimer", "AI suggestion only")
+            )
             ai = ai_trade_check(profile.get("name", "NIFTY 50"), ai_input)
             st.markdown(f"**Verdict:** {ai.get('verdict', 'WAIT')}  |  "
                         f"**Confidence:** {ai.get('confidence', 0)}%")
