@@ -109,13 +109,11 @@ def find_swing_points(df: pd.DataFrame, lookback: int = 3) -> dict:
 
     for i in range(lookback, len(df) - lookback):
         # Swing high
-        if all(highs[i] >= highs[i - j] for j in range(1, lookback + 1)) and \
-           all(highs[i] >= highs[i + j] for j in range(1, lookback + 1)):
+        if all(highs[i] >= highs[i - j] for j in range(1, lookback + 1)) and            all(highs[i] >= highs[i + j] for j in range(1, lookback + 1)):
             swing_highs.append((i, highs[i]))
 
         # Swing low
-        if all(lows[i] <= lows[i - j] for j in range(1, lookback + 1)) and \
-           all(lows[i] <= lows[i + j] for j in range(1, lookback + 1)):
+        if all(lows[i] <= lows[i - j] for j in range(1, lookback + 1)) and            all(lows[i] <= lows[i + j] for j in range(1, lookback + 1)):
             swing_lows.append((i, lows[i]))
 
     return {"swing_highs": swing_highs, "swing_lows": swing_lows}
@@ -234,7 +232,6 @@ def compute_iv_context(current_iv: float, iv_history: list[float]) -> dict:
     }
 
 
-
 def _spot_levels(direction: str, spot: float, oi_support: float,
                  oi_resistance: float, step: int) -> dict:
     """Numeric spot trigger / SL / target for a simple BUY CE or BUY PE."""
@@ -266,6 +263,7 @@ def _time_rules() -> dict:
         "exit_by": config.EXIT_BY,
     }
 
+
 # ======================================================================
 # Entry trigger system
 # ======================================================================
@@ -284,8 +282,6 @@ def generate_entry_signals(trend: dict, structure: dict, iv_ctx: dict,
     trend_dir = trend.get("trend", "UNKNOWN")
     struct = structure.get("structure", "UNCLEAR")
     iv_regime = iv_ctx.get("regime", "UNKNOWN")
-    price_supports = structure.get("price_supports", [])
-    price_resistances = structure.get("price_resistances", [])
 
     # Scoring: each condition adds confidence
     bull_score = 0
@@ -336,11 +332,13 @@ def generate_entry_signals(trend: dict, structure: dict, iv_ctx: dict,
     # Directional: Bullish -> simple BUY CE (no spreads)
     if bull_score >= 50:
         confidence = min(bull_score, 100)
+        if expensive_options:
+            confidence = min(confidence, 60)  # cap confidence when IV is very expensive
         status = "ENTER" if confidence >= 65 else "PREPARE"
         lv = _spot_levels("BULLISH", spot, oi_support, oi_resistance, strike_step)
         reasoning = _build_reasoning(trend_dir, struct, pcr_oi, iv_regime, "bullish")
         if expensive_options:
-            reasoning += " IV high: premium costly, keep SL strict."
+            reasoning += " IV high: premium costly, confidence capped; keep SL strict."
         sig = {
             "status": status,
             "direction": "BULLISH",
@@ -358,11 +356,13 @@ def generate_entry_signals(trend: dict, structure: dict, iv_ctx: dict,
     # Directional: Bearish -> simple BUY PE (no spreads)
     if bear_score >= 50:
         confidence = min(bear_score, 100)
+        if expensive_options:
+            confidence = min(confidence, 60)  # cap confidence when IV is very expensive
         status = "ENTER" if confidence >= 65 else "PREPARE"
         lv = _spot_levels("BEARISH", spot, oi_support, oi_resistance, strike_step)
         reasoning = _build_reasoning(trend_dir, struct, pcr_oi, iv_regime, "bearish")
         if expensive_options:
-            reasoning += " IV high: premium costly, keep SL strict."
+            reasoning += " IV high: premium costly, confidence capped; keep SL strict."
         sig = {
             "status": status,
             "direction": "BEARISH",
@@ -482,16 +482,7 @@ def generate_composite_signal(
     vix_ltp: float = None,
     futures_basis: dict = None,
 ) -> dict:
-    """Generate a weighted composite signal from -100 (bearish) to +100 (bullish).
-
-    Components and weights:
-    - Trend (25%): EMA alignment and price position
-    - OI/PCR (25%): Put-call ratio and max pain position
-    - Structure (15%): Swing highs/lows pattern
-    - IV/VIX (15%): Volatility regime
-    - Futures basis (10%): Premium = bullish, discount = bearish
-    - Mean reversion (10%): Spot vs max pain distance
-    """
+    """Generate a weighted composite signal from -100 (bearish) to +100 (bullish)."""
     components = []
     score = 0.0
 
@@ -508,7 +499,6 @@ def generate_composite_signal(
     score += trend_score * 0.25
 
     # --- 2. OI / PCR (25%) ---
-    pcr_score = 0
     if pcr_oi > 1.3:
         pcr_score = min((pcr_oi - 1.0) * 100, 100)
     elif pcr_oi < 0.7:
@@ -519,9 +509,9 @@ def generate_composite_signal(
                        "detail": f"PCR {pcr_oi:.2f}"})
     score += pcr_score * 0.25
 
-    # --- 3. Structure (15%) ---
+    # --- 3. Structure (15%) --- (fixed key lookup)
     struct_score = 0
-    s = structure.get("pattern", "UNKNOWN")
+    s = structure.get("pattern") or structure.get("structure", "UNKNOWN")
     if "BULLISH" in s:
         struct_score = 60
     elif "BEARISH" in s:
@@ -536,16 +526,16 @@ def generate_composite_signal(
     iv_score = 0
     regime = iv_ctx.get("regime", "UNKNOWN") if iv_ctx else "UNKNOWN"
     if regime == "LOW":
-        iv_score = 30  # cheap options, favor buying
+        iv_score = 30
     elif regime == "HIGH":
-        iv_score = -30  # expensive options, favor selling
+        iv_score = -30
     elif regime == "ELEVATED":
         iv_score = -15
     if vix_ltp is not None:
         if vix_ltp > 20:
-            iv_score -= 20  # high fear
+            iv_score -= 20
         elif vix_ltp < 13:
-            iv_score += 15  # low fear / complacency
+            iv_score += 15
     components.append({"name": "IV/VIX", "score": round(iv_score), "weight": 15,
                        "detail": f"Regime: {regime}" + (f", VIX: {vix_ltp:.1f}" if vix_ltp else "")})
     score += iv_score * 0.15
@@ -568,7 +558,6 @@ def generate_composite_signal(
     mp_score = 0
     if max_pain > 0 and spot > 0:
         dist_pct = (spot - max_pain) / max_pain * 100
-        # Spot above max pain = bearish pull-down expected, below = bullish pull-up
         mp_score = max(min(-dist_pct * 20, 80), -80)
         components.append({"name": "Max Pain", "score": round(mp_score), "weight": 10,
                            "detail": f"Spot {dist_pct:+.1f}% from MP {max_pain:.0f}"})
@@ -576,7 +565,6 @@ def generate_composite_signal(
         components.append({"name": "Max Pain", "score": 0, "weight": 10, "detail": "N/A"})
     score += mp_score * 0.10
 
-    # --- Composite ---
     total = round(max(min(score, 100), -100))
 
     if total >= 50:
