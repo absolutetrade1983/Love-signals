@@ -26,8 +26,7 @@ FYERS_REDIRECT_URI = _get_secret(
 # NVIDIA AI (trade analysis)
 NVIDIA_API_KEY = _get_secret("NVIDIA_API_KEY")
 NVIDIA_MODEL = _get_secret(
-    "NVIDIA_MODEL",
-    "nvidia/nemotron-3.5-super-120b-a12b"
+    NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 )
 
 # Market settings
