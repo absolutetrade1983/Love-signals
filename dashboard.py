@@ -2711,6 +2711,15 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
             vix_ltp=vix_quote["ltp"] if vix_quote else None,
             futures_basis=futures_basis,
         )
+                    # LOVE SIGNALS: Three AI Options Analyses
+            from options_signal_ui import render_options_signal_ui
+
+            render_options_signal_ui(
+                chain=live_chain,
+                spot=live_spot_ltp,
+                trend=trend,
+                structure=structure,
+            )
 
         # Collapsible sections
         with st.expander("Trade Signal", expanded=True):
