@@ -160,6 +160,8 @@ def render_options_signal_ui(chain, spot, trend=None, structure=None, composite_
     gauge_score = int(composite_score) if composite_score is not None else confidence
     why_text = reasons[0] if reasons else "Signal confidence threshold not reached"
 
+    signal_time = signal.get("timestamp") or time.strftime("%H:%M:%S")
+
     # Unified top summary card
     st.markdown(
         f"""
@@ -193,7 +195,6 @@ def render_options_signal_ui(chain, spot, trend=None, structure=None, composite_
         unsafe_allow_html=True,
     )
 
-    signal_time = signal.get("timestamp") or time.strftime("%H:%M:%S")
     if action in ("BUY CE", "BUY PE") and contract and levels:
         st.markdown(
             f"""
