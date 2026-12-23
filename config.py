@@ -82,6 +82,7 @@ QUICK_ENTRY_END = _get_secret("QUICK_ENTRY_END", "14:45")      # no new trade af
 
 # 5-of-10 indicator confluence trade box
 CONFLUENCE_MIN_VOTES = int(_get_secret("CONFLUENCE_MIN_VOTES", "5"))   # indicators that must agree
+CONFLUENCE_CONFIRM_BARS = int(_get_secret("CONFLUENCE_CONFIRM_BARS", "2"))  # consecutive confirmations
 CONFLUENCE_STRIKE = _get_secret("CONFLUENCE_STRIKE", "ATM")            # ATM / ITM1 / OTM1
 # Fixed option-premium levels for the Confluence Trade box.
 # Targets are absolute premium points above entry; SL is points below entry.
@@ -92,6 +93,11 @@ CONFLUENCE_HOLD_MIN = int(_get_secret("CONFLUENCE_HOLD_MIN", "30"))    # max hol
 CONFLUENCE_COOLDOWN_MIN = int(_get_secret("CONFLUENCE_COOLDOWN_MIN", "10"))  # gap after a close
 CONFLUENCE_ENTRY_START = _get_secret("CONFLUENCE_ENTRY_START", "09:20")
 CONFLUENCE_ENTRY_END = _get_secret("CONFLUENCE_ENTRY_END", "14:45")
+
+# Signal quality / VIX / Cost filters
+MIN_VIX_FOR_SELL = float(_get_secret("MIN_VIX_FOR_SELL", "12.0"))
+MAX_VIX_FOR_BUY = float(_get_secret("MAX_VIX_FOR_BUY", "20.0"))
+STT_EST_PCT = float(_get_secret("STT_EST_PCT", "0.0006"))
 
 # Backtesting
 HISTORY_API_DELAY_SEC = 0.15
