@@ -1,11 +1,8 @@
 """
-Love Signals - Live NIFTY Options Signal UI.
+Love Signals - Live NIFTY Options Signal UI (Redesigned Card Layout).
 
 Displays deterministic BUY CE / BUY PE / NO TRADE signals
-using actual option-chain premiums.
-
-NVIDIA provides three supporting research analyses but
-cannot override the deterministic signal or trade levels.
+using actual option-chain premiums inside a sleek dark card.
 """
 
 import streamlit as st
@@ -17,10 +14,6 @@ from options_signal_engine import generate_options_signal
 from ai_analysis import ai_options_review
 
 
-# ============================================================
-# HELPERS
-# ============================================================
-
 def _safe_number(value, digits=2):
     try:
         if value is None:
@@ -31,23 +24,16 @@ def _safe_number(value, digits=2):
 
 
 def _describe(value):
-    """Convert price-action output into readable text."""
-
     if isinstance(value, dict):
         for key in ("trend", "structure", "signal", "bias", "label"):
             if value.get(key):
                 return str(value[key])
-
         return str(value)
-
     return str(value) if value else "Unavailable"
 
 
 def _render_ai_section(title, section):
-    """Display one NVIDIA research analysis with all prompt fields."""
-
     st.markdown(f"#### {title}")
-
     if not isinstance(section, dict):
         st.info("Analysis unavailable.")
         return
@@ -55,12 +41,11 @@ def _render_ai_section(title, section):
     assessment = section.get("assessment", "INSUFFICIENT")
     st.markdown(f"**Assessment:** `{assessment}`")
 
-    # Optional structured fields from the 3 NIFTY AI prompts
     for key, label in (
         ("buildup_type", "Buildup Classification"),
         ("gamma_risk", "Gamma Risk"),
         ("greeks_summary", "Greeks & IV Summary"),
-        ("trade_plan", "Trade Plan (Entry / SL / Targets / Invalidation)"),
+        ("trade_plan", "Trade Plan"),
         ("when_unsuitable", "When Option Buying Is Unsuitable"),
         ("risks_and_invalidation", "Risks & Invalidation"),
     ):
@@ -85,108 +70,51 @@ def _render_ai_section(title, section):
         st.write(explanation)
 
 
-# ============================================================
-# NVIDIA AI CACHE
-# ============================================================
-
 def _get_cached_ai_review(signal, market_data):
-    """
-    Cache NVIDIA research results.
-
-    Successful response: 120 seconds.
-    Failed response: 30 seconds.
-    """
-
-    cache = st.session_state.setdefault(
-        "_love_ai_review_cache", {}
-    )
-
+    cache = st.session_state.setdefault("_love_ai_review_cache", {})
     cache_key = hashlib.sha256(
-        json.dumps(
-            {
-                "signal": signal,
-                "market_data": market_data,
-            },
-            sort_keys=True,
-            default=str,
-        ).encode("utf-8")
+        json.dumps({"signal": signal, "market_data": market_data}, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
 
     now = time.time()
-
     cached = cache.get(cache_key)
-
     if cached:
         review = cached.get("review", {})
-
-        ttl = (
-            120
-            if isinstance(review, dict)
-            and review.get("available")
-            else 30
-        )
-
+        ttl = 120 if isinstance(review, dict) and review.get("available") else 30
         if now - cached.get("time", 0) < ttl:
             return review
 
     try:
         review = ai_options_review(signal, market_data)
-
         if not isinstance(review, dict):
-            review = {
-                "available": False,
-                "error": "Invalid NVIDIA response format.",
-            }
-
+            review = {"available": False, "error": "Invalid NVIDIA response format."}
     except Exception as exc:
-        review = {
-            "available": False,
-            "error": str(exc),
-        }
+        review = {"available": False, "error": str(exc)}
 
-    cache[cache_key] = {
-        "time": now,
-        "review": review,
-    }
-
-    # Keep cache size controlled.
+    cache[cache_key] = {"time": now, "review": review}
     if len(cache) > 20:
-        oldest_key = min(
-            cache,
-            key=lambda key: cache[key]["time"],
-        )
+        oldest_key = min(cache, key=lambda key: cache[key]["time"])
         cache.pop(oldest_key, None)
-
     return review
 
 
-# ============================================================
-# MAIN LOVE SIGNALS UI
-# ============================================================
-
-def render_options_signal_ui(
-    chain,
-    spot,
-    trend=None,
-    structure=None,
-):
-    """Render the complete three-analysis options signal panel."""
-
-    st.subheader("Love Signals — AI Options Research")
-
-    # --------------------------------------------------------
-    # Validate live data
-    # --------------------------------------------------------
+def render_options_signal_ui(chain, spot, trend=None, structure=None, composite_score=None):
+    """Render the sleek Love Signals summary card + collapsible research."""
+    st.markdown(
+        "<div style='display:flex;align-items:center;gap:8px;margin:8px 0 10px 0;'>"
+        "<span style='background:linear-gradient(135deg,#2563eb,#10b981);padding:4px 8px;"
+        "border-radius:8px;font-size:0.75rem;font-weight:700;color:#fff;letter-spacing:0.5px;'>AI</span>"
+        "<span style='font-size:1.15rem;font-weight:700;color:#f8fafc;letter-spacing:0.3px;'>"
+        "LOVE SIGNALS — AI OPTIONS RESEARCH</span></div>",
+        unsafe_allow_html=True,
+    )
 
     if chain is None or getattr(chain, "empty", True):
-        st.warning(
-            "Live option chain unavailable. No signal generated."
-        )
+        st.warning("Live option chain unavailable. No signal generated.")
         return
 
     try:
         spot_price = float(spot)
-
     except (TypeError, ValueError):
         st.error("Invalid spot price.")
         return
@@ -195,18 +123,10 @@ def render_options_signal_ui(
         st.error("Invalid NIFTY spot price.")
         return
 
-    # --------------------------------------------------------
-    # Price action
-    # --------------------------------------------------------
-
     price_action = {
         "trend": _describe(trend),
         "structure": _describe(structure),
     }
-
-    # --------------------------------------------------------
-    # Deterministic signal engine
-    # --------------------------------------------------------
 
     try:
         signal = generate_options_signal(
@@ -215,7 +135,6 @@ def render_options_signal_ui(
             price_action=price_action,
             preferred_strike="ATM",
         )
-
     except Exception as exc:
         st.error(f"Signal engine error: {exc}")
         return
@@ -225,339 +144,105 @@ def render_options_signal_ui(
         return
 
     action = signal.get("action", "NO TRADE")
-
+    bias = str(signal.get("direction", "NEUTRAL")).upper()
+    confidence = int(signal.get("confidence", 0) or 0)
     contract = signal.get("contract") or {}
     levels = signal.get("levels") or {}
+    reasons = signal.get("reasons", [])
 
-    # --------------------------------------------------------
-    # Signal heading
-    # --------------------------------------------------------
-
-    st.divider()
-
-    if action == "BUY CE":
-        st.success("BUY CE")
-
-    elif action == "BUY PE":
-        st.error("BUY PE")
-
+    if bias == "BULLISH" or action == "BUY CE":
+        bias_color, bias_bg = "#22c55e", "rgba(34,197,94,0.14)"
+    elif bias == "BEARISH" or action == "BUY PE":
+        bias_color, bias_bg = "#ef4444", "rgba(239,68,68,0.14)"
     else:
-        st.warning("NO TRADE")
+        bias_color, bias_bg = "#f59e0b", "rgba(245,158,11,0.14)"
 
-    col1, col2, col3 = st.columns(3)
+    gauge_score = int(composite_score) if composite_score is not None else confidence
+    why_text = reasons[0] if reasons else "Signal confidence threshold not reached"
 
-    with col1:
-        st.metric(
-            "NIFTY Spot",
-            _safe_number(spot_price),
-        )
-
-    with col2:
-        st.metric(
-            "Market Bias",
-            signal.get("direction", "NEUTRAL"),
-        )
-
-    with col3:
-        st.metric(
-            "Evidence Score",
-            f"{signal.get('confidence', 0)} / 100",
-        )
-
-    st.caption(
-        "Evidence score is not a probability of profit. "
-        f"Analysis time: {signal.get('timestamp', 'Unavailable')}"
+    # Unified top summary card
+    st.markdown(
+        f"""
+        <div class="ls-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="color:#94a3b8;font-size:0.9rem;font-weight:500;">Market Bias:</span>
+              <span style="background:{bias_bg};color:{bias_color};border:1px solid {bias_color};
+                    padding:3px 10px;border-radius:8px;font-size:0.82rem;font-weight:700;letter-spacing:0.5px;">
+                {bias}
+              </span>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;">
+              <div style="text-align:center;">
+                <div style="font-size:0.95rem;font-weight:700;color:#f8fafc;">
+                  <span style="color:{bias_color};">{gauge_score}</span><span style="color:#64748b;font-size:0.78rem;">/100</span>
+                </div>
+                <div style="font-size:0.65rem;color:#64748b;">Signal Score</div>
+              </div>
+              <div style="background:#0f172a;border:1px solid rgba(148,163,184,0.22);border-radius:10px;
+                          padding:5px 12px;text-align:center;">
+                <div style="font-size:0.65rem;color:#94a3b8;">Evidence Score</div>
+                <div style="font-size:0.9rem;font-weight:700;color:#f8fafc;">{confidence}/100</div>
+              </div>
+            </div>
+          </div>
+          {f'<div style="margin-top:10px;background:#1e293b;border:1px solid rgba(148,163,184,0.18);border-radius:8px;padding:8px 12px;font-size:0.82rem;color:#cbd5e1;">ℹ️ <b>Why No Trade?</b> &nbsp; {why_text}</div>' if action == "NO TRADE" else ''}
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
-    # --------------------------------------------------------
-    # Actual option contract
-    # --------------------------------------------------------
-
     if action in ("BUY CE", "BUY PE") and contract and levels:
-
-        st.markdown("### Actual Option Contract")
-
         st.markdown(
-            f"**Contract:** `{contract.get('symbol') or 'Unavailable'}`"
+            f"""
+            <div class="ls-card" style="border-color:{bias_color};">
+              <div style="font-size:0.95rem;font-weight:700;color:{bias_color};margin-bottom:6px;">
+                {action} — {contract.get('symbol') or 'Option Contract'}
+              </div>
+              <div class="ls-grid-4">
+                <div class="ls-chip"><span class="ls-label">Strike</span><span class="ls-val">{_safe_number(contract.get('strike'), 0)}</span></div>
+                <div class="ls-chip"><span class="ls-label">Entry</span><span class="ls-val">₹{_safe_number(levels.get('entry'))}</span></div>
+                <div class="ls-chip"><span class="ls-label">Stop Loss</span><span class="ls-val" style="color:#ef4444;">₹{_safe_number(levels.get('stop_loss'))}</span></div>
+                <div class="ls-chip"><span class="ls-label">Target 1 / 2</span><span class="ls-val" style="color:#22c55e;">₹{_safe_number(levels.get('target_1'))} / {_safe_number(levels.get('target_2'))}</span></div>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
-
-        cols = st.columns(4)
-
-        cols[0].metric(
-            "Strike",
-            _safe_number(contract.get("strike"), 0),
-        )
-
-        cols[1].metric(
-            "Option Premium",
-            f"₹{_safe_number(contract.get('premium'))}",
-        )
-
-        cols[2].metric(
-            "Bid / Ask",
-            f"{_safe_number(contract.get('bid'))} / "
-            f"{_safe_number(contract.get('ask'))}",
-        )
-
-        cols[3].metric(
-            "Spread",
-            f"{_safe_number(contract.get('spread_pct'))}%",
-        )
-
-        # ----------------------------------------------------
-        # Premium entry, SL and targets
-        # ----------------------------------------------------
-
-        st.markdown("### Premium-Based Trade Levels")
-
-        cols = st.columns(4)
-
-        cols[0].metric(
-            "Entry",
-            f"₹{_safe_number(levels.get('entry'))}",
-        )
-
-        cols[1].metric(
-            "Stop Loss",
-            f"₹{_safe_number(levels.get('stop_loss'))}",
-        )
-
-        cols[2].metric(
-            "Target 1",
-            f"₹{_safe_number(levels.get('target_1'))}",
-        )
-
-        cols[3].metric(
-            "Target 2",
-            f"₹{_safe_number(levels.get('target_2'))}",
-        )
-
-        # ----------------------------------------------------
-        # Contract data
-        # ----------------------------------------------------
-
-        st.markdown("### Contract Data")
-
-        cols = st.columns(4)
-
-        cols[0].metric(
-            "Volume",
-            _safe_number(contract.get("volume"), 0),
-        )
-
-        cols[1].metric(
-            "Open Interest",
-            _safe_number(contract.get("oi"), 0),
-        )
-
-        cols[2].metric(
-            "OI Change",
-            _safe_number(contract.get("oi_change"), 0),
-        )
-
-        greeks = signal.get("greeks") or {}
-
-        cols[3].metric(
-            "IV",
-            _safe_number(greeks.get("iv")),
-        )
-
-        with st.expander("Option Greeks and Premium Risk"):
-
-            st.write(
-                f"Delta: {_safe_number(greeks.get('delta'), 4)}"
-            )
-
-            st.write(
-                f"Gamma: {_safe_number(greeks.get('gamma'), 6)}"
-            )
-
-            st.write(
-                f"Theta: {_safe_number(greeks.get('theta'), 4)}"
-            )
-
-            st.write(
-                f"Vega: {_safe_number(greeks.get('vega'), 4)}"
-            )
-
-            st.caption(
-                greeks.get("gamma_note", "")
-            )
-
-    else:
-
-        # ----------------------------------------------------
-        # NO TRADE explanation
-        # ----------------------------------------------------
-
-        st.markdown("### Why No Trade?")
-
-        reasons = signal.get("reasons", [])
-
-        if reasons:
-            for reason in reasons:
-                st.warning(reason)
-
-        else:
-            st.info(
-                "Required confirmations are not available."
-            )
-
-    # ========================================================
-    # ANALYSIS 1 — OI + PRICE ACTION
-    # ========================================================
 
     oi = signal.get("oi_analysis") or {}
-    bias = signal.get("market_analysis") or {}
-
-    with st.expander(
-        "Analysis 1 — OI + Price Action",
-        expanded=True,
-    ):
-
+    bias_data = signal.get("market_analysis") or {}
+    with st.expander("Analysis 1 — OI + Price Action", expanded=False):
         if oi.get("available"):
-
-            cols = st.columns(4)
-
-            cols[0].metric(
-                "PCR",
-                _safe_number(oi.get("pcr")),
-            )
-
-            cols[1].metric(
-                "Call OI",
-                _safe_number(oi.get("call_oi"), 0),
-            )
-
-            cols[2].metric(
-                "Put OI",
-                _safe_number(oi.get("put_oi"), 0),
-            )
-
-            cols[3].metric(
-                "OI Support",
-                _safe_number(oi.get("support"), 0),
-            )
-
-            call_analysis = oi.get("call_analysis") or {}
-            put_analysis = oi.get("put_analysis") or {}
-
-            st.write(
-                "**Call OI classification:**",
-                call_analysis.get(
-                    "classification",
-                    "UNKNOWN",
-                ),
-            )
-
-            st.write(
-                "**Put OI classification:**",
-                put_analysis.get(
-                    "classification",
-                    "UNKNOWN",
-                ),
-            )
-
-            st.write(
-                "**Spot trend:**",
-                price_action["trend"],
-            )
-
-            st.write(
-                "**Market structure:**",
-                price_action["structure"],
-            )
-
-            st.write("**Directional evidence:**")
-
-            for item in bias.get("evidence", []):
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("PCR", _safe_number(oi.get("pcr")))
+            c2.metric("Call OI", _safe_number(oi.get("call_oi"), 0))
+            c3.metric("Put OI", _safe_number(oi.get("put_oi"), 0))
+            c4.metric("OI Support", _safe_number(oi.get("support"), 0))
+            st.write("**Call OI classification:**", (oi.get("call_analysis") or {}).get("classification", "UNKNOWN"))
+            st.write("**Put OI classification:**", (oi.get("put_analysis") or {}).get("classification", "UNKNOWN"))
+            for item in bias_data.get("evidence", []):
                 st.write(f"• {item}")
-
         else:
+            st.warning(oi.get("reason", "OI analysis unavailable."))
 
-            st.warning(
-                oi.get(
-                    "reason",
-                    "OI analysis unavailable.",
-                )
-            )
-
-    # ========================================================
-    # ANALYSIS 2 & 3 — NVIDIA AI
-    # ========================================================
-
-    with st.expander(
-        "Analysis 2 & 3 — NVIDIA AI Research",
-        expanded=True,
-    ):
-
+    with st.expander("Analysis 2 & 3 — NVIDIA AI Research", expanded=False):
         market_data = {
             "spot": spot_price,
             "price_action": price_action,
             "timestamp": signal.get("timestamp"),
         }
-
-        with st.spinner(
-            "Running NVIDIA options research..."
-        ):
-
-            review = _get_cached_ai_review(
-                signal,
-                market_data,
-            )
+        with st.spinner("Running NVIDIA options research..."):
+            review = _get_cached_ai_review(signal, market_data)
 
         if not review.get("available"):
-
-            st.warning(
-                "NVIDIA AI analysis unavailable: "
-                + str(
-                    review.get(
-                        "error",
-                        "Unknown error",
-                    )
-                )
-            )
-
+            st.warning("NVIDIA AI analysis unavailable: " + str(review.get("error", "Unknown error")))
         else:
-
-            # Analysis 1
-            _render_ai_section(
-                "Analysis 1 — OI + Price Action",
-                review.get("oi_price_action"),
-            )
-
+            _render_ai_section("Analysis 1 — OI + Price Action", review.get("oi_price_action"))
             st.divider()
-
-            # Analysis 2
-            _render_ai_section(
-                "Analysis 2 — CE/PE Strike + Premium",
-                review.get("strike_premium"),
-            )
-
+            _render_ai_section("Analysis 2 — CE/PE Strike + Premium", review.get("strike_premium"))
             st.divider()
-
-            # Analysis 3
-            _render_ai_section(
-                "Analysis 3 — Gamma + Premium Decay",
-                review.get("gamma_decay"),
-            )
-
+            _render_ai_section("Analysis 3 — Gamma + Premium Decay", review.get("gamma_decay"))
             if review.get("overall_comment"):
-                st.info(
-                    review["overall_comment"]
-                )
-
-        st.caption(
-            "NVIDIA AI is advisory only. It cannot change "
-            "the signal engine's decision or trade prices."
-        )
-
-    # ========================================================
-    # DISCLAIMER
-    # ========================================================
-
-    st.caption(
-        "Signals only — no live orders are placed. "
-        "Premium levels are indicative calculations, "
-        "not guaranteed fills."
-    )
+                st.info(review["overall_comment"])
+        st.caption("NVIDIA AI is advisory only. Signals only — no live orders are placed.")
