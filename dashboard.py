@@ -789,9 +789,13 @@ def render_signal_dashboard(signal: dict):
         },
     ))
     fig.update_layout(template="plotly_dark", height=250, margin=dict(t=50, b=10))
-    st.plotly_chart(fig, key="signal_gauge", use_container_width=True)
+    st.plotly_chart(
+    fig,
+    key="signal_gauge_dashboard_main",
+    use_container_width=True
+)
 
-    # Component breakdown
+    # Component breakdo
     cols = st.columns(len(signal["components"]))
     for i, comp in enumerate(signal["components"]):
         with cols[i]:
