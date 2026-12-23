@@ -2,7 +2,8 @@
 
 Pure logic (no Streamlit imports) so it can be tested on its own.
 A trade fires only when at least CONFLUENCE_MIN_VOTES indicators point the
-same way on the 15-min spot candles (plus OI/max-pain/futures where given).
+same way on the 15-min spot candles (plus OI/max-pain/futures where given)
+AND the signal persists for CONFLUENCE_CONFIRM_BARS consecutive refreshes.
 """
 import json
 import os
@@ -146,9 +147,17 @@ def premium_levels(entry: float, sl_points: float, t1_points: float,
 
 
 def load_store(path: str = STORE_PATH) -> dict:
-    store = {"active": None, "history": [], "prev_dir": None,
-             "pending_dir": None, "last_opened_dir": None,
-             "last_block_reason": "", "last_closed_ts": 0.0}
+    store = {
+        "active": None,
+        "history": [],
+        "prev_dir": None,
+        "pending_dir": None,
+        "confirm_dir": None,
+        "confirm_count": 0,
+        "last_opened_dir": None,
+        "last_block_reason": "",
+        "last_closed_ts": 0.0,
+    }
     try:
         with open(path, encoding="utf-8") as f:
             saved = json.load(f)
@@ -190,7 +199,7 @@ def _close(store: dict, outcome: str, exit_price: float, now_ts: float, now_str:
 
 
 def _check_active(store: dict, ltp: float, now_ts: float, now_str: str,
-                  signal_dir: str = None):
+                  signal_dir: str = None, flip_confirmed: bool = False):
     stt = store.get("active")
     if not stt:
         return None
@@ -204,8 +213,8 @@ def _check_active(store: dict, ltp: float, now_ts: float, now_str: str,
             stt["t1_hit"], stt["t1_time"] = True, now_str
             # After T1, protect the position: move SL to entry (break-even).
             stt["sl"] = max(float(stt["sl"]), float(stt["entry"]))
-        if signal_dir and signal_dir != stt["direction"]:
-            return _close(store, "SIGNAL FLIP (ulta confluence)", ltp, now_ts, now_str)
+        if signal_dir and signal_dir != stt["direction"] and flip_confirmed:
+            return _close(store, "SIGNAL FLIP (confirmed ulta confluence)", ltp, now_ts, now_str)
     if now_ts >= stt["exit_ts"]:
         return _close(store, "TIME EXPIRED", stt.get("last_ltp", stt["entry"]), now_ts, now_str)
     return None
@@ -213,7 +222,7 @@ def _check_active(store: dict, ltp: float, now_ts: float, now_str: str,
 
 def step(store: dict, *, direction: str, spot: float, strike_step: int,
          lookup, votes_text: str, now: pd.Timestamp, in_window: bool) -> list:
-    """Advance the trade state and retry an unfilled confluence signal."""
+    """Advance the trade state with multi-bar confirmation to reduce whipsaws."""
     now_ts, now_str = now.timestamp(), now.strftime("%H:%M:%S")
     events = []
     prev = store.get("prev_dir")
@@ -222,17 +231,34 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
         store["pending_dir"] = direction
     store["prev_dir"] = direction
 
+    # Multi-bar confirmation counter
+    need_bars = max(1, int(getattr(config, "CONFLUENCE_CONFIRM_BARS", 2)))
+    if direction and direction == store.get("confirm_dir"):
+        store["confirm_count"] = store.get("confirm_count", 0) + 1
+    else:
+        store["confirm_dir"] = direction
+        store["confirm_count"] = 1 if direction else 0
+    confirmed = bool(direction) and store["confirm_count"] >= need_bars
+
     stt = store.get("active")
     if stt:
-        rec = _check_active(store, lookup(stt["opt"], stt["strike"]), now_ts,
-                            now_str, signal_dir=direction)
+        rec = _check_active(
+            store,
+            lookup(stt["opt"], stt["strike"]),
+            now_ts,
+            now_str,
+            signal_dir=direction,
+            flip_confirmed=confirmed,
+        )
         if rec:
             events.append(("closed", rec))
 
     gap_ok = now_ts - store.get("last_closed_ts", 0.0) >= config.CONFLUENCE_COOLDOWN_MIN * 60
     pending = store.get("pending_dir")
     if store.get("active") is None and pending and pending == direction:
-        if not in_window:
+        if not confirmed:
+            store["last_block_reason"] = f"Confirmation pending ({store['confirm_count']}/{need_bars})"
+        elif not in_window:
             store["last_block_reason"] = "Entry window ke bahar — signal pending hai"
         elif not gap_ok:
             remaining = max(0, int(config.CONFLUENCE_COOLDOWN_MIN * 60 -
