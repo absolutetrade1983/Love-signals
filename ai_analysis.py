@@ -1,9 +1,13 @@
-"""Love Signals - NVIDIA AI analysis.
+"""
+Love Signals - NVIDIA AI Analysis Engine.
 
-Preserves the existing ai_trade_check() interface.
-Adds structured OI, option premium and gamma-risk analysis.
+Three options research analyses:
+1. OI + Price Action
+2. CE/PE Strike + Premium
+3. Gamma + Premium Decay
 
-AI is advisory only. It cannot create or modify trade prices.
+Preserves ai_trade_check() compatibility.
+AI is advisory only and cannot modify trade prices.
 """
 
 import hashlib
@@ -32,20 +36,35 @@ def _extract_json(text):
     """Extract a JSON object from model output."""
 
     if not text:
-        raise ValueError("AI returned an empty response")
+        raise ValueError("NVIDIA returned empty content")
+
+    if not isinstance(text, str):
+        text = str(text)
 
     text = text.strip()
 
+    if not text:
+        raise ValueError("NVIDIA returned blank content")
+
     if text.startswith("```"):
-        text = text.replace("```json", "").replace("```", "").strip()
+        text = text.replace("```json", "")
+        text = text.replace("```JSON", "")
+        text = text.replace("```", "").strip()
 
     start = text.find("{")
     end = text.rfind("}") + 1
 
     if start < 0 or end <= start:
-        raise ValueError("AI response did not contain valid JSON")
+        raise ValueError(
+            "NVIDIA response did not contain a JSON object"
+        )
 
-    return json.loads(text[start:end])
+    result = json.loads(text[start:end])
+
+    if not isinstance(result, dict):
+        raise ValueError("NVIDIA JSON response is not an object")
+
+    return result
 
 
 def _cache_key(prefix, payload):
@@ -55,68 +74,219 @@ def _cache_key(prefix, payload):
         default=str,
     )
 
-    digest = hashlib.sha256(raw.encode()).hexdigest()
+    digest = hashlib.sha256(
+        raw.encode("utf-8")
+    ).hexdigest()
 
     return f"{prefix}:{digest}"
+
+
+def _get_api_key():
+    """Read API key from config safely."""
+
+    return getattr(config, "NVIDIA_API_KEY", None)
+
+
+def _get_model():
+    """Read configured NVIDIA model safely."""
+
+    model = getattr(config, "NVIDIA_MODEL", None)
+
+    if not model:
+        raise RuntimeError(
+            "NVIDIA_MODEL missing from config.py"
+        )
+
+    return model
+
+
+# ============================================================
+# NVIDIA RESPONSE PARSER
+# ============================================================
+
+def _read_message_content(message):
+    """
+    Handle normal content and alternative text fields.
+
+    Some reasoning models return reasoning separately from
+    the final response. Reasoning is not treated as the final
+    answer.
+    """
+
+    if not isinstance(message, dict):
+        return ""
+
+    content = message.get("content")
+
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+
+    if isinstance(content, list):
+        parts = []
+
+        for item in content:
+            if isinstance(item, dict):
+                text_value = item.get("text")
+
+                if text_value:
+                    parts.append(str(text_value))
+
+        if parts:
+            return "\n".join(parts).strip()
+
+    # Some compatible endpoints use this field.
+    output_text = message.get("output_text")
+
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text.strip()
+
+    return ""
 
 
 # ============================================================
 # NVIDIA API
 # ============================================================
 
-def _nvidia_request(prompt, max_tokens=2000):
-    """Send a prompt to NVIDIA and return the model's JSON response."""
+def _nvidia_request(prompt, max_tokens=3000):
+    """Send a prompt to NVIDIA and return structured JSON."""
 
-    if not config.NVIDIA_API_KEY:
+    api_key = _get_api_key()
+
+    if not api_key:
         raise RuntimeError(
             "NVIDIA_API_KEY missing from Streamlit Secrets"
         )
 
-    response = requests.post(
-        NVIDIA_URL,
-        headers={
-            "Authorization": f"Bearer {config.NVIDIA_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": config.NVIDIA_MODEL,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a cautious Indian index options research analyst. "
-                        "Use only supplied data. Never invent prices, OI, IV, Greeks, "
-                        "expiry details or market events. Clearly distinguish "
-                        "observed facts from interpretations. If data is missing, "
-                        "say unavailable. Never guarantee profit."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-            "max_tokens": max_tokens,
-            "temperature": 0.2,
-        },
-        timeout=90,
-    )
+    model = _get_model()
 
-    response.raise_for_status()
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
 
-    body = response.json()
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are a cautious Indian index options "
+                    "research analyst. Use only supplied data. "
+                    "Never invent prices, OI, IV, Greeks, expiry "
+                    "details or market events. Clearly distinguish "
+                    "observed facts from interpretations. If data "
+                    "is missing, say unavailable. Never guarantee "
+                    "profit. Return the requested JSON only."
+                ),
+            },
+            {
+                "role": "user",
+                "content": prompt,
+            },
+        ],
+        "max_tokens": max_tokens,
+        "temperature": 0.2,
+    }
+
+    try:
+        response = requests.post(
+            NVIDIA_URL,
+            headers=headers,
+            json=payload,
+            timeout=60,
+        )
+
+        response.raise_for_status()
+
+    except requests.exceptions.Timeout:
+        raise RuntimeError("NVIDIA API request timed out")
+
+    except requests.exceptions.HTTPError:
+        try:
+            error_body = response.text[:1000]
+        except Exception:
+            error_body = "No error details"
+
+        raise RuntimeError(
+            f"NVIDIA HTTP {response.status_code}: {error_body}"
+        )
+
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(
+            f"NVIDIA connection error: {exc}"
+        )
+
+    try:
+        body = response.json()
+
+    except ValueError:
+        raise RuntimeError(
+            "NVIDIA returned an invalid JSON API response"
+        )
+
     choices = body.get("choices", [])
 
     if not choices:
-        raise ValueError("NVIDIA returned no choices")
+        raise RuntimeError(
+            f"NVIDIA returned no choices: {str(body)[:500]}"
+        )
 
-    message = choices[0].get("message") or {}
-    content = message.get("content") or ""
+    choice = choices[0]
 
-    if not content.strip():
-        raise ValueError("NVIDIA returned empty content")
+    message = choice.get("message") or {}
 
-    return _extract_json(content)
+    content = _read_message_content(message)
+
+    if not content:
+        finish_reason = choice.get("finish_reason", "unknown")
+
+        raise RuntimeError(
+            "NVIDIA returned empty final content. "
+            f"Finish reason: {finish_reason}. "
+            "Check model compatibility and token limits."
+        )
+
+    try:
+        return _extract_json(content)
+
+    except Exception as exc:
+        raise RuntimeError(
+            f"NVIDIA response parsing failed: {exc}"
+        )
+
+
+# ============================================================
+# CACHE HELPERS
+# ============================================================
+
+def _read_cache(key):
+    cached = _cache.get(key)
+
+    if not cached:
+        return None
+
+    if time.time() - cached["time"] < cached["ttl"]:
+        return cached["data"]
+
+    _cache.pop(key, None)
+
+    return None
+
+
+def _write_cache(key, data, ttl):
+    _cache[key] = {
+        "time": time.time(),
+        "ttl": ttl,
+        "data": data,
+    }
+
+    if len(_cache) > 100:
+        oldest = min(
+            _cache,
+            key=lambda item: _cache[item]["time"],
+        )
+
+        _cache.pop(oldest, None)
 
 
 # ============================================================
@@ -124,24 +294,25 @@ def _nvidia_request(prompt, max_tokens=2000):
 # ============================================================
 
 def ai_trade_check(symbol, indicators):
-    """Backward-compatible AI trade check used by dashboard.py."""
+    """Backward-compatible AI trade check."""
 
     key = _cache_key(
         f"trade_check:{symbol}",
         indicators,
     )
 
-    now = time.time()
-    cached = _cache.get(key)
+    cached = _read_cache(key)
 
-    if cached and now - cached["time"] < cached["ttl"]:
-        return cached["data"]
+    if cached is not None:
+        return cached
 
-    if not config.NVIDIA_API_KEY:
+    if not _get_api_key():
         return {
             "verdict": "WAIT",
             "confidence": 0,
-            "reason": "NVIDIA_API_KEY missing from Streamlit Secrets",
+            "reason": (
+                "NVIDIA_API_KEY missing from Streamlit Secrets"
+            ),
             "disclaimer": DISCLAIMER,
         }
 
@@ -158,32 +329,48 @@ Rules:
 - Do not create entry, stop-loss or target prices.
 - Distinguish evidence from assumptions.
 - If evidence conflicts, choose WAIT.
-- This is an analysis, not an order instruction.
+- This is analysis, not an order instruction.
 
 Return ONLY JSON:
 {{
   "verdict": "OK|NOT_OK|WAIT",
   "confidence": 0,
-  "reason": "Short explanation",
-  "disclaimer": "{DISCLAIMER}"
+  "reason": "Short explanation"
 }}
 """
 
     try:
-        data = _nvidia_request(prompt, max_tokens=1200)
+        data = _nvidia_request(
+            prompt,
+            max_tokens=1200,
+        )
 
-        verdict = str(data.get("verdict", "WAIT")).upper()
+        verdict = str(
+            data.get("verdict", "WAIT")
+        ).upper()
 
         if verdict not in ("OK", "NOT_OK", "WAIT"):
             verdict = "WAIT"
+
+        try:
+            confidence = int(
+                float(data.get("confidence", 0))
+            )
+        except (TypeError, ValueError):
+            confidence = 0
 
         result = {
             "verdict": verdict,
             "confidence": max(
                 0,
-                min(100, int(data.get("confidence", 0))),
+                min(100, confidence),
             ),
-            "reason": str(data.get("reason", "No explanation supplied")),
+            "reason": str(
+                data.get(
+                    "reason",
+                    "No explanation supplied",
+                )
+            ),
             "disclaimer": DISCLAIMER,
         }
 
@@ -196,13 +383,10 @@ Return ONLY JSON:
             "reason": f"AI analysis unavailable: {exc}",
             "disclaimer": DISCLAIMER,
         }
+
         ttl = CACHE_ERR_SEC
 
-    _cache[key] = {
-        "time": now,
-        "ttl": ttl,
-        "data": result,
-    }
+    _write_cache(key, result, ttl)
 
     return result
 
@@ -213,80 +397,81 @@ Return ONLY JSON:
 
 def ai_options_review(signal, market_data=None):
     """
-    Three independent analytical sections:
+    Three research analyses:
 
-    1. OI + price action
-    2. CE/PE strike and premium quality
-    3. Gamma, IV and decay risk
+    1. OI + Price Action
+    2. CE/PE Strike + Premium
+    3. Gamma + Premium Decay
 
-    The deterministic options engine remains responsible for prices
-    and the final BUY CE / BUY PE / NO TRADE decision.
+    The deterministic signal engine controls the final action.
     """
 
+    signal = signal or {}
     market_data = market_data or {}
 
     payload = {
-        "signal_engine_output": signal or {},
+        "signal_engine_output": signal,
         "additional_market_data": market_data,
     }
 
-    key = _cache_key("options_review", payload)
+    key = _cache_key(
+        "options_review",
+        payload,
+    )
 
-    now = time.time()
-    cached = _cache.get(key)
+    cached = _read_cache(key)
 
-    if cached and now - cached["time"] < CACHE_OK_SEC:
-        return cached["data"]
+    if cached is not None:
+        return cached
 
-    if not config.NVIDIA_API_KEY:
+    if not _get_api_key():
         return {
             "available": False,
-            "error": "NVIDIA_API_KEY missing from Streamlit Secrets",
+            "error": (
+                "NVIDIA_API_KEY missing from Streamlit Secrets"
+            ),
             "disclaimer": DISCLAIMER,
         }
 
     prompt = f"""
-Perform THREE separate research analyses for an Indian NIFTY options buyer.
+Perform THREE separate research analyses for an Indian
+NIFTY options buyer.
 
-Use only the supplied snapshot. Do not use assumed live prices or outside
-market data. Do not invent missing values.
+Use only the supplied snapshot. Do not invent missing values.
 
 INPUT:
 {json.dumps(payload, default=str)}
 
 ANALYSIS 1 — OI + PRICE ACTION
 - Review PCR, Call OI, Put OI, OI change and premium movement.
-- Assess long buildup, short buildup, short covering and long unwinding
-  only when the supplied data supports the classification.
-- Compare the supplied market bias with price action.
-- Explain whether the evidence agrees, conflicts or is insufficient.
+- Classify buildup only when supported by supplied data.
+- Compare market bias with price action.
+- Explain agreement, conflict or insufficient evidence.
 
 ANALYSIS 2 — CE/PE STRIKE + PREMIUM
-- Review the selected contract, strike, actual premium, bid, ask,
+- Review selected contract, strike, premium, bid, ask,
   spread, volume, OI, IV and available Greeks.
 - Assess liquidity and premium-buying suitability.
-- Explain theta/IV risks only where relevant data exists.
-- Do not select a different strike unless its data was supplied.
-- Do not calculate or invent new entry, SL or target prices.
+- Explain theta and IV risks where data exists.
+- Do not invent a different strike or new trade prices.
 
 ANALYSIS 3 — GAMMA + BUYING BIAS
 - Review supplied gamma, delta, IV, volume, OI and price action.
-- Explain whether the supplied data indicates useful gamma sensitivity.
-- Do not claim dealer gamma exposure or gamma positioning from ordinary
-  option-chain OI.
-- Explain the risk of premium decay and volatility contraction.
-- State clearly when gamma information is unavailable.
+- Explain gamma sensitivity where data exists.
+- Do not claim dealer gamma positioning from ordinary OI.
+- Explain premium decay and volatility contraction.
+- Clearly report unavailable information.
 
 IMPORTANT:
-- The signal engine's BUY CE / BUY PE / NO TRADE decision is authoritative.
-- AI must not upgrade NO TRADE into a BUY.
-- AI must not change contract symbols, premium entries, SL or targets.
-- Separate observed facts from interpretations.
+- Signal engine BUY CE / BUY PE / NO TRADE is authoritative.
+- Never upgrade NO TRADE into BUY.
+- Never change contract symbols, entries, SL or targets.
+- Separate facts from interpretations.
 - Missing data must be reported as unavailable.
 - Confidence is not probability of profit.
 - No guaranteed outcomes.
 
-Return ONLY valid JSON in this exact structure:
+Return ONLY valid JSON:
 {{
   "available": true,
   "oi_price_action": {{
@@ -304,50 +489,75 @@ Return ONLY valid JSON in this exact structure:
     "evidence": ["..."],
     "explanation": "..."
   }},
-  "overall_comment": "Short summary",
-  "disclaimer": "{DISCLAIMER}"
+  "overall_comment": "Short summary"
 }}
 """
 
     try:
-        data = _nvidia_request(prompt, max_tokens=2600)
-
-        # Ensure the AI cannot override the actual signal.
-        data["available"] = True
-        data["engine_action"] = (
-            (signal or {}).get("action", "NO TRADE")
+        data = _nvidia_request(
+            prompt,
+            max_tokens=3000,
         )
-        data["disclaimer"] = DISCLAIMER
+
+        result = {
+            "available": True,
+            "oi_price_action": data.get(
+                "oi_price_action",
+                {},
+            ),
+            "strike_premium": data.get(
+                "strike_premium",
+                {},
+            ),
+            "gamma_decay": data.get(
+                "gamma_decay",
+                {},
+            ),
+            "overall_comment": str(
+                data.get("overall_comment", "")
+            ),
+            "engine_action": signal.get(
+                "action",
+                "NO TRADE",
+            ),
+            "disclaimer": DISCLAIMER,
+        }
 
         for section in (
             "oi_price_action",
             "strike_premium",
             "gamma_decay",
         ):
-            if not isinstance(data.get(section), dict):
-                data[section] = {
+            if not isinstance(result[section], dict):
+                result[section] = {
                     "assessment": "INSUFFICIENT",
                     "evidence": [],
-                    "explanation": "AI response section unavailable",
+                    "explanation": (
+                        "AI response section unavailable."
+                    ),
                 }
+
+            if not isinstance(
+                result[section].get("evidence"),
+                list,
+            ):
+                result[section]["evidence"] = []
 
         ttl = CACHE_OK_SEC
 
     except Exception as exc:
-        data = {
+        result = {
             "available": False,
             "error": str(exc),
-            "engine_action": (
-                (signal or {}).get("action", "NO TRADE")
+            "engine_action": signal.get(
+                "action",
+                "NO TRADE",
             ),
             "disclaimer": DISCLAIMER,
         }
+
         ttl = CACHE_ERR_SEC
 
-    _cache[key] = {
-        "time": now,
-        "ttl": ttl,
-        "data": data,
-    }
+    _write_cache(key, result, ttl)
 
-    return data
+    return result
