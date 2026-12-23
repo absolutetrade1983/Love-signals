@@ -1,8 +1,7 @@
-"""Fetch option chain and market data from Fyers API."""
+"""Fetch option chain and market data from the FYERS API."""
 
-import calendar
 import re
-from datetime import datetime, date
+from datetime import date, datetime
 
 import pandas as pd
 from fyers_apiv3 import fyersModel
@@ -10,262 +9,451 @@ from fyers_apiv3 import fyersModel
 import config
 
 
-def _extract_strike(item: dict) -> float:
-    """Extract strike price from an option chain item, trying multiple keys
-    and falling back to parsing the symbol name."""
-    # Try known API key names
-    strike = (item.get("strikePrice")
-              or item.get("strike_price")
-              or item.get("strikeprice")
-              or item.get("strike"))
-    if strike and float(strike) > 0:
-        return float(strike)
+def _first(item, *keys, default=None):
+    """Return the first non-empty value from possible API field names."""
+    for key in keys:
+        value = item.get(key)
+        if value is not None and value != "":
+            return value
+    return default
 
-    # Fallback: parse from symbol like NSE:NIFTY25D1023500CE
-    sym = item.get("symbol", "")
-    m = re.search(r'(\d{4,6})(CE|PE)$', sym)
-    if m:
-        return float(m.group(1))
+
+def _number(value, default=0.0):
+    """Safely convert API values to numbers."""
+    try:
+        if value is None or value == "":
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _extract_strike(item):
+    """Extract strike price from API fields or option symbol."""
+    strike = _number(
+        _first(
+            item,
+            "strikePrice",
+            "strike_price",
+            "strikeprice",
+            "strike",
+        ),
+        0,
+    )
+
+    if strike > 0:
+        return strike
+
+    symbol = str(item.get("symbol", ""))
+    match = re.search(r"(\d{4,6})(CE|PE)$", symbol)
+
+    if match:
+        return float(match.group(1))
 
     return 0.0
 
 
-class FyersDataFetcher:
-    """Wrapper around Fyers API for option chain and spot data."""
+def _extract_option_type(item):
+    """Normalize CE/PE option type."""
+    value = str(
+        _first(item, "option_type", "optionType", "type", default="")
+    ).upper()
 
-    def __init__(self, access_token: str,
-                 underlying: str = None, options_symbol: str = None):
+    if value in ("CE", "PE"):
+        return value
+
+    symbol = str(item.get("symbol", "")).upper()
+
+    if symbol.endswith("CE"):
+        return "CE"
+    if symbol.endswith("PE"):
+        return "PE"
+
+    return value
+
+
+def _extract_greeks(item):
+    """Read Greeks when supplied by the API."""
+    greeks = item.get("greeks") or {}
+
+    if not isinstance(greeks, dict):
+        greeks = {}
+
+    return {
+        "delta": _number(
+            _first(item, "delta", default=greeks.get("delta")),
+            None,
+        ),
+        "gamma": _number(
+            _first(item, "gamma", default=greeks.get("gamma")),
+            None,
+        ),
+        "theta": _number(
+            _first(item, "theta", default=greeks.get("theta")),
+            None,
+        ),
+        "vega": _number(
+            _first(item, "vega", default=greeks.get("vega")),
+            None,
+        ),
+    }
+
+
+def _normalize_option(item):
+    """Convert one FYERS option-chain item into a consistent row."""
+    oi = _number(_first(item, "oi", "open_interest"), 0)
+
+    previous_oi_raw = _first(
+        item,
+        "prevOI",
+        "prev_oi",
+        "previous_oi",
+        default=None,
+    )
+
+    previous_oi = (
+        _number(previous_oi_raw, None)
+        if previous_oi_raw is not None
+        else None
+    )
+
+    api_oi_change = _first(
+        item,
+        "oich",
+        "oi_change",
+        "change_oi",
+        default=None,
+    )
+
+    oi_change = (
+        _number(api_oi_change, None)
+        if api_oi_change is not None
+        else (
+            oi - previous_oi
+            if previous_oi is not None
+            else None
+        )
+    )
+
+    ltp = _number(_first(item, "ltp", "lp"), 0)
+    bid = _number(_first(item, "bid", "bid_price"), 0)
+    ask = _number(_first(item, "ask", "ask_price"), 0)
+
+    change = _number(
+        _first(item, "change", "ltpch", "ltp_change"),
+        0,
+    )
+
+    change_pct = _number(
+        _first(item, "changePer", "chp", "ltpchp"),
+        0,
+    )
+
+    row = {
+        "symbol": str(item.get("symbol", "")),
+        "strike": _extract_strike(item),
+        "option_type": _extract_option_type(item),
+        "ltp": ltp,
+        "bid": bid,
+        "ask": ask,
+        "open": _number(_first(item, "open", "open_price"), 0),
+        "high": _number(_first(item, "high", "high_price"), 0),
+        "low": _number(_first(item, "low", "low_price"), 0),
+        "prev_close": _number(
+            _first(item, "prevClose", "prev_close", "prev_close_price"),
+            0,
+        ),
+        "volume": _number(
+            _first(item, "volume", "vol_traded_today"),
+            0,
+        ),
+        "oi": oi,
+        "prev_oi": previous_oi,
+        "oi_change": oi_change,
+        "change": change,
+        "change_pct": change_pct,
+        "iv": _number(_first(item, "iv", "implied_volatility"), None),
+    }
+
+    row.update(_extract_greeks(item))
+
+    row["spread"] = ask - bid if bid > 0 and ask > 0 else None
+
+    row["spread_pct"] = (
+        (row["spread"] / ltp) * 100
+        if row["spread"] is not None and ltp > 0
+        else None
+    )
+
+    return row
+
+
+class FyersDataFetcher:
+    """Wrapper around FYERS API for spot, options and futures data."""
+
+    def __init__(
+        self,
+        access_token: str,
+        underlying: str = None,
+        options_symbol: str = None,
+    ):
         self.fyers = fyersModel.FyersModel(
             client_id=config.FYERS_APP_ID,
             token=access_token,
             is_async=False,
             log_path="",
         )
+
         self.underlying = underlying or config.NIFTY_UNDERLYING
-        self.options_symbol = options_symbol or self.options_symbol
 
-    # ------------------------------------------------------------------
-    # Spot / underlying
-    # ------------------------------------------------------------------
+        # Fixed: use the configured options symbol as the fallback.
+        self.options_symbol = (
+            options_symbol or config.NIFTY_OPTIONS_SYMBOL
+        )
 
-    def get_spot_quote(self) -> dict:
-        """Return spot price info for the active index.
+    @staticmethod
+    def _check_response(resp, label):
+        if not isinstance(resp, dict):
+            raise RuntimeError(f"{label}: Invalid API response")
 
-        Returns dict with keys: ltp, change, change_pct, open, high, low, prev_close.
-        """
+        if resp.get("s") == "error":
+            raise RuntimeError(f"{label}: {resp}")
+
+        code = resp.get("code")
+        if code not in (None, 200):
+            raise RuntimeError(f"{label}: {resp}")
+
+    # ---------------------------------------------------------
+    # SPOT QUOTE
+    # ---------------------------------------------------------
+
+    def get_spot_quote(self):
         resp = self.fyers.quotes({"symbols": self.underlying})
+        self._check_response(resp, "Spot quotes API error")
 
-        if resp.get("code") != 200 and resp.get("s") != "ok":
-            raise RuntimeError(f"Quotes API error: {resp}")
+        data = resp.get("d", [])
 
-        d = resp["d"][0]["v"]
+        if not data or not isinstance(data[0].get("v"), dict):
+            raise RuntimeError(f"Spot quote missing: {resp}")
+
+        d = data[0]["v"]
+
         return {
-            "ltp": d.get("lp", 0),
-            "change": d.get("ch", 0),
-            "change_pct": d.get("chp", 0),
-            "open": d.get("open_price", 0),
-            "high": d.get("high_price", 0),
-            "low": d.get("low_price", 0),
-            "prev_close": d.get("prev_close_price", 0),
-            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "ltp": _number(d.get("lp")),
+            "change": _number(d.get("ch")),
+            "change_pct": _number(d.get("chp")),
+            "open": _number(d.get("open_price")),
+            "high": _number(d.get("high_price")),
+            "low": _number(d.get("low_price")),
+            "prev_close": _number(d.get("prev_close_price")),
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
-    # ------------------------------------------------------------------
-    # Option chain
-    # ------------------------------------------------------------------
+    # ---------------------------------------------------------
+    # OPTION CHAIN
+    # ---------------------------------------------------------
 
-    def get_expiry_dates(self) -> list[dict]:
-        """Return list of expiry dicts with 'date' and 'expiry' (epoch) keys.
-
-        Makes a lightweight call with strikecount=1 and the first available
-        expiry to extract the full expiry list from the response.
-        """
-        # First call without timestamp to get the expiry list from error/data
-        resp = self.fyers.optionchain(
-            {"symbol": self.options_symbol, "strikecount": 1, "timestamp": ""}
-        )
-        # The API may return the expiry list even on error code 1
-        expiry_data = resp.get("data", {}).get("expiryData", [])
-        if not expiry_data:
-            raise RuntimeError(f"No expiry data returned: {resp}")
-        return expiry_data
-
-    def get_option_chain(self, strike_count: int = None,
-                         expiry_ts: str = "") -> pd.DataFrame:
-        """Fetch option chain and return a flat DataFrame.
-
-        Parameters
-        ----------
-        strike_count : number of strikes above and below ATM
-        expiry_ts : expiry epoch timestamp string (e.g. '1776074400')
-
-        Returns DataFrame with columns:
-            symbol, strike, option_type, ltp, bid, ask, open, high, low,
-            prev_close, volume, oi, prev_oi, change, change_pct, iv
-        """
+    def _fetch_option_chain_response(self, strike_count=None, expiry_ts=""):
         if strike_count is None:
             strike_count = config.DEFAULT_STRIKE_COUNT
 
         params = {
             "symbol": self.options_symbol,
-            "strikecount": strike_count,
-            "timestamp": expiry_ts,
+            "strikecount": int(strike_count),
+            "timestamp": str(expiry_ts or ""),
         }
+
         resp = self.fyers.optionchain(params)
+        self._check_response(resp, "Option chain API error")
 
-        if resp.get("s") == "error":
-            raise RuntimeError(f"Option chain API error: {resp}")
+        return resp
 
-        chain = resp.get("data", {}).get("optionsChain", [])
+    def _build_chain_dataframe(self, chain):
         if not chain:
             return pd.DataFrame()
 
-        rows = []
-        for item in chain:
-            rows.append({
-                "symbol": item.get("symbol", ""),
-                "strike": _extract_strike(item),
-                "option_type": item.get("option_type", ""),
-                "ltp": item.get("ltp", 0),
-                "bid": item.get("bid", 0),
-                "ask": item.get("ask", 0),
-                "open": item.get("open", 0),
-                "high": item.get("high", 0),
-                "low": item.get("low", 0),
-                "prev_close": item.get("prevClose", 0),
-                "volume": item.get("volume", 0),
-                "oi": item.get("oi", 0),
-                "prev_oi": item.get("prevOI", item.get("prev_oi", 0)),
-                "change": item.get("change", 0),
-                "change_pct": item.get("changePer", item.get("chp", 0)),
-                "iv": item.get("iv", 0),
-            })
+        rows = [
+            _normalize_option(item)
+            for item in chain
+            if isinstance(item, dict)
+        ]
+
+        if not rows:
+            return pd.DataFrame()
 
         df = pd.DataFrame(rows)
-        df["oi_change"] = df["oi"] - df["prev_oi"]
-        df["spread"] = df["ask"] - df["bid"]
+
+        numeric_columns = [
+            "strike",
+            "ltp",
+            "bid",
+            "ask",
+            "open",
+            "high",
+            "low",
+            "prev_close",
+            "volume",
+            "oi",
+            "prev_oi",
+            "oi_change",
+            "change",
+            "change_pct",
+            "iv",
+            "delta",
+            "gamma",
+            "theta",
+            "vega",
+            "spread",
+            "spread_pct",
+        ]
+
+        for column in numeric_columns:
+            if column in df.columns:
+                df[column] = pd.to_numeric(
+                    df[column],
+                    errors="coerce",
+                )
+
         return df
 
-    def get_option_chain_with_expiries(self, strike_count: int = None,
-                                        expiry_ts: str = "") -> tuple[pd.DataFrame, list[dict]]:
-        """Return (option_chain_df, expiry_list) in one call."""
-        if strike_count is None:
-            strike_count = config.DEFAULT_STRIKE_COUNT
+    def get_option_chain(self, strike_count=None, expiry_ts=""):
+        resp = self._fetch_option_chain_response(
+            strike_count,
+            expiry_ts,
+        )
 
-        params = {
-            "symbol": self.options_symbol,
-            "strikecount": strike_count,
-            "timestamp": expiry_ts,
-        }
-        resp = self.fyers.optionchain(params)
+        chain = resp.get("data", {}).get("optionsChain", [])
 
-        if resp.get("code") != 200 and resp.get("s") != "ok":
-            raise RuntimeError(f"Option chain API error: {resp}")
+        return self._build_chain_dataframe(chain)
+
+    def get_option_chain_with_expiries(
+        self,
+        strike_count=None,
+        expiry_ts="",
+    ):
+        resp = self._fetch_option_chain_response(
+            strike_count,
+            expiry_ts,
+        )
 
         data = resp.get("data", {})
-        expiry_data = data.get("expiryData", [])
+
         chain = data.get("optionsChain", [])
+        expiry_data = data.get("expiryData", [])
 
-        if not chain:
-            return pd.DataFrame(), expiry_data
+        df = self._build_chain_dataframe(chain)
 
-        rows = []
-        for item in chain:
-            rows.append({
-                "symbol": item.get("symbol", ""),
-                "strike": _extract_strike(item),
-                "option_type": item.get("option_type", ""),
-                "ltp": item.get("ltp", 0),
-                "bid": item.get("bid", 0),
-                "ask": item.get("ask", 0),
-                "open": item.get("open", 0),
-                "high": item.get("high", 0),
-                "low": item.get("low", 0),
-                "prev_close": item.get("prevClose", 0),
-                "volume": item.get("volume", 0),
-                "oi": item.get("oi", 0),
-                "prev_oi": item.get("prevOI", item.get("prev_oi", 0)),
-                "change": item.get("change", 0),
-                "change_pct": item.get("changePer", item.get("chp", 0)),
-                "iv": item.get("iv", 0),
-            })
-
-        df = pd.DataFrame(rows)
-        df["oi_change"] = df["oi"] - df["prev_oi"]
-        df["spread"] = df["ask"] - df["bid"]
         return df, expiry_data
 
-    # ------------------------------------------------------------------
-    # VIX
-    # ------------------------------------------------------------------
+    def get_expiry_dates(self):
+        resp = self._fetch_option_chain_response(
+            strike_count=1,
+            expiry_ts="",
+        )
 
-    def get_vix_quote(self) -> dict:
-        """Return India VIX quote."""
+        expiry_data = resp.get("data", {}).get("expiryData", [])
+
+        if not expiry_data:
+            raise RuntimeError(
+                f"No expiry data returned: {resp}"
+            )
+
+        return expiry_data
+
+    # ---------------------------------------------------------
+    # INDIA VIX
+    # ---------------------------------------------------------
+
+    def get_vix_quote(self):
         resp = self.fyers.quotes({"symbols": config.VIX_SYMBOL})
-        if resp.get("code") != 200 and resp.get("s") != "ok":
-            raise RuntimeError(f"VIX quotes error: {resp}")
-        d = resp["d"][0]["v"]
+        self._check_response(resp, "VIX quotes API error")
+
+        data = resp.get("d", [])
+
+        if not data or not isinstance(data[0].get("v"), dict):
+            raise RuntimeError(f"VIX quote missing: {resp}")
+
+        d = data[0]["v"]
+
         return {
-            "ltp": d.get("lp", 0),
-            "change": d.get("ch", 0),
-            "change_pct": d.get("chp", 0),
-            "open": d.get("open_price", 0),
-            "high": d.get("high_price", 0),
-            "low": d.get("low_price", 0),
-            "prev_close": d.get("prev_close_price", 0),
+            "ltp": _number(d.get("lp")),
+            "change": _number(d.get("ch")),
+            "change_pct": _number(d.get("chp")),
+            "open": _number(d.get("open_price")),
+            "high": _number(d.get("high_price")),
+            "low": _number(d.get("low_price")),
+            "prev_close": _number(d.get("prev_close_price")),
         }
 
-    # ------------------------------------------------------------------
-    # Futures
-    # ------------------------------------------------------------------
+    # ---------------------------------------------------------
+    # FUTURES
+    # ---------------------------------------------------------
 
     @staticmethod
-    def _futures_symbol(prefix: str, dt: date = None) -> str:
-        """Build futures symbol like NSE:NIFTY26APRFUT."""
+    def _futures_symbol(prefix, dt=None):
         dt = dt or date.today()
         yy = dt.strftime("%y")
-        mmm = dt.strftime("%b").upper()
-        return f"{prefix}{yy}{mmm}FUT"
+        month = dt.strftime("%b").upper()
 
-    def get_futures_quote(self, futures_prefix: str = None) -> dict | None:
-        """Return near-month futures quote with OI.
+        return f"{prefix}{yy}{month}FUT"
 
-        Tries current month; if that fails (expired), tries next month.
-        """
+    def get_futures_quote(self, futures_prefix=None):
         prefix = futures_prefix or "NSE:NIFTY"
         today = date.today()
-        symbols_to_try = [
+
+        symbols = [
             self._futures_symbol(prefix, today),
         ]
-        # Add next month
-        if today.month == 12:
-            next_month = today.replace(year=today.year + 1, month=1, day=1)
-        else:
-            next_month = today.replace(month=today.month + 1, day=1)
-        symbols_to_try.append(self._futures_symbol(prefix, next_month))
 
-        for sym in symbols_to_try:
+        if today.month == 12:
+            next_month = today.replace(
+                year=today.year + 1,
+                month=1,
+                day=1,
+            )
+        else:
+            next_month = today.replace(
+                month=today.month + 1,
+                day=1,
+            )
+
+        symbols.append(
+            self._futures_symbol(prefix, next_month)
+        )
+
+        for symbol in symbols:
             try:
-                resp = self.fyers.quotes({"symbols": sym})
-                if resp.get("s") != "ok" and resp.get("code") != 200:
+                resp = self.fyers.quotes({"symbols": symbol})
+                self._check_response(resp, "Futures quotes API error")
+
+                data = resp.get("d", [])
+
+                if not data or not isinstance(data[0].get("v"), dict):
                     continue
-                d = resp["d"][0]["v"]
-                oi = d.get("open_interest", d.get("oi", 0))
-                ltp = d.get("lp", 0)
+
+                d = data[0]["v"]
+
+                ltp = _number(d.get("lp"))
+
                 if ltp <= 0:
                     continue
+
                 return {
-                    "symbol": sym,
+                    "symbol": symbol,
                     "ltp": ltp,
-                    "change": d.get("ch", 0),
-                    "change_pct": d.get("chp", 0),
-                    "open": d.get("open_price", 0),
-                    "high": d.get("high_price", 0),
-                    "low": d.get("low_price", 0),
-                    "prev_close": d.get("prev_close_price", 0),
-                    "volume": d.get("volume", 0),
-                    "oi": oi,
+                    "change": _number(d.get("ch")),
+                    "change_pct": _number(d.get("chp")),
+                    "open": _number(d.get("open_price")),
+                    "high": _number(d.get("high_price")),
+                    "low": _number(d.get("low_price")),
+                    "prev_close": _number(d.get("prev_close_price")),
+                    "volume": _number(d.get("volume")),
+                    "oi": _number(
+                        _first(d, "open_interest", "oi")
+                    ),
                 }
+
             except Exception:
                 continue
+
         return None
