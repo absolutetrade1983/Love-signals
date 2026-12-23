@@ -2705,21 +2705,39 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
         if futures_data:
             futures_basis = calculate_futures_basis(
                 live_spot_ltp, futures_data["ltp"], days_to_expiry)
+        
         signal = generate_composite_signal(
             trend=trend, structure=structure, iv_ctx=iv_ctx,
             pcr_oi=pcr_data["pcr_oi"], spot=live_spot_ltp, max_pain=max_pain,
             vix_ltp=vix_quote["ltp"] if vix_quote else None,
             futures_basis=futures_basis,
         )
-                    # LOVE SIGNALS: Three AI Options Analyses
-            from options_signal_ui import render_options_signal_ui
 
-            render_options_signal_ui(
-                chain=live_chain,
-                spot=live_spot_ltp,
-                trend=trend,
-                structure=structure,
-            )
+        # LOVE SIGNALS: Three AI Options Analyses
+        from options_signal_ui import render_options_signal_ui
+
+        render_options_signal_ui(
+            chain=live_chain,
+            spot=live_spot_ltp,
+            trend=trend,
+            structure=structure,
+        )
+
+        # Collapsible sections
+        with st.expander("Trade Signal", expanded=True):
+            render_signal_dashboard(signal)
+
+        with st.expander("🤖 AI Trade Check", expanded=True):
+            ai_input = {
+                "spot": live_spot_ltp,
+                "pcr_oi": pcr_data.get("pcr_oi"),
+                "max_pain": max_pain,
+                "trend": trend,
+                "structure": structure,
+                "iv_context": iv_ctx,
+                "composite_signal": signal,
+            }
+
 
         # Collapsible sections
         with st.expander("Trade Signal", expanded=True):
