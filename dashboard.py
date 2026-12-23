@@ -24,7 +24,7 @@ from price_action import (
 )
 from plotly.subplots import make_subplots
 import confluence as cf
-from ai_analysis import ai_trade_check
+from options_signal_ui import render_options_signal_ui
 from live_data_provider import LiveDataProvider
 
 # ======================================================================
