@@ -27,8 +27,13 @@ FYERS_REDIRECT_URI = _get_secret(
 NVIDIA_API_KEY = _get_secret("NVIDIA_API_KEY")
 NVIDIA_MODEL = _get_secret(
     "NVIDIA_MODEL",
-    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "meta/llama-3.1-8b-instruct",
 )
+NVIDIA_FALLBACK_MODELS = [
+    "meta/llama-3.1-8b-instruct",
+    "meta/llama-3.1-70b-instruct",
+    "nvidia/llama-3.1-nemotron-70b-instruct",
+]
 
 # Market settings
 RISK_FREE_RATE = float(_get_secret("RISK_FREE_RATE", "0.07"))
@@ -87,8 +92,6 @@ QUICK_ENTRY_END = _get_secret("QUICK_ENTRY_END", "14:45")      # no new trade af
 CONFLUENCE_MIN_VOTES = int(_get_secret("CONFLUENCE_MIN_VOTES", "5"))   # indicators that must agree
 CONFLUENCE_CONFIRM_BARS = int(_get_secret("CONFLUENCE_CONFIRM_BARS", "2"))  # consecutive confirmations
 CONFLUENCE_STRIKE = _get_secret("CONFLUENCE_STRIKE", "ATM")            # ATM / ITM1 / OTM1
-# Fixed option-premium levels for the Confluence Trade box.
-# Targets are absolute premium points above entry; SL is points below entry.
 CONFLUENCE_SL_POINTS = float(_get_secret("CONFLUENCE_SL_POINTS", "6.0"))
 CONFLUENCE_T1_POINTS = float(_get_secret("CONFLUENCE_T1_POINTS", "15.0"))
 CONFLUENCE_T2_POINTS = float(_get_secret("CONFLUENCE_T2_POINTS", "20.0"))
