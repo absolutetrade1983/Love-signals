@@ -93,13 +93,13 @@ def detect_trend(df: pd.DataFrame) -> dict:
 # Market structure (HH/HL or LH/LL)
 # ======================================================================
 
-def find_swing_points(df: pd.DataFrame, lookback: int = 3) -> dict:
-    """Find swing highs and swing lows.
+def find_swing_points(df: pd.DataFrame, lookback: int = 2) -> dict:
+    """Find swing highs and swing lows with tighter lookback for live intraday accuracy.
 
-    A swing high: high[i] > high[i-lookback:i] and high[i] > high[i+1:i+lookback]
+    A swing high: high[i] >= high[i-lookback:i] and high[i] >= high[i+1:i+lookback]
     Returns dict with swing_highs, swing_lows as lists of (index, price).
     """
-    if len(df) < lookback * 2 + 1:
+    if df.empty or len(df) < lookback * 2 + 1:
         return {"swing_highs": [], "swing_lows": []}
 
     highs = df["high"].values
@@ -108,38 +108,62 @@ def find_swing_points(df: pd.DataFrame, lookback: int = 3) -> dict:
     swing_lows = []
 
     for i in range(lookback, len(df) - lookback):
-        # Swing high
-        if all(highs[i] >= highs[i - j] for j in range(1, lookback + 1)) and            all(highs[i] >= highs[i + j] for j in range(1, lookback + 1)):
-            swing_highs.append((i, highs[i]))
+        # Swing high (strictly higher than at least one neighbor to avoid flat plateaus)
+        left_h = highs[i - lookback:i]
+        right_h = highs[i + 1:i + lookback + 1]
+        if (all(highs[i] >= h for h in left_h)
+                and all(highs[i] >= h for h in right_h)
+                and (any(highs[i] > h for h in left_h) or any(highs[i] > h for h in right_h))):
+            swing_highs.append((i, float(highs[i])))
 
         # Swing low
-        if all(lows[i] <= lows[i - j] for j in range(1, lookback + 1)) and            all(lows[i] <= lows[i + j] for j in range(1, lookback + 1)):
-            swing_lows.append((i, lows[i]))
+        left_l = lows[i - lookback:i]
+        right_l = lows[i + 1:i + lookback + 1]
+        if (all(lows[i] <= l for l in left_l)
+                and all(lows[i] <= l for l in right_l)
+                and (any(lows[i] < l for l in left_l) or any(lows[i] < l for l in right_l))):
+            swing_lows.append((i, float(lows[i])))
 
     return {"swing_highs": swing_highs, "swing_lows": swing_lows}
 
 
 def detect_structure(df: pd.DataFrame) -> dict:
-    """Detect market structure: HH/HL (bullish) or LH/LL (bearish).
+    """Detect live market structure: HH/HL (bullish) or LH/LL (bearish).
 
-    Returns dict with: structure, swing_highs, swing_lows, price_supports, price_resistances
+    Includes live Break-of-Structure (BOS) detection against the latest candle
+    so the label never stays stuck on stale HH/HL during an active sell-off
+    (or stale LH/LL during an active breakout).
     """
-    swings = find_swing_points(df)
+    if df is None or df.empty or len(df) < 5:
+        return {
+            "structure": "UNCLEAR",
+            "structure_detail": "insufficient data",
+            "swing_highs": [],
+            "swing_lows": [],
+            "price_supports": [],
+            "price_resistances": [],
+        }
+
+    swings = find_swing_points(df, lookback=2)
     sh = swings["swing_highs"]
     sl = swings["swing_lows"]
 
     structure = "UNCLEAR"
     structure_detail = ""
 
-    # Need at least 2 of each to determine structure
+    latest_close = float(df["close"].iloc[-1])
+    latest_low = float(df["low"].iloc[-1])
+    latest_high = float(df["high"].iloc[-1])
+
+    # Need at least 2 of each to determine base swing structure
     if len(sh) >= 2 and len(sl) >= 2:
         last_2_highs = [p for _, p in sh[-2:]]
         last_2_lows = [p for _, p in sl[-2:]]
 
         hh = last_2_highs[1] > last_2_highs[0]  # Higher High
-        hl = last_2_lows[1] > last_2_lows[0]     # Higher Low
-        lh = last_2_highs[1] < last_2_highs[0]   # Lower High
-        ll = last_2_lows[1] < last_2_lows[0]     # Lower Low
+        hl = last_2_lows[1] > last_2_lows[0]    # Higher Low
+        lh = last_2_highs[1] < last_2_highs[0]  # Lower High
+        ll = last_2_lows[1] < last_2_lows[0]    # Lower Low
 
         if hh and hl:
             structure = "BULLISH (HH/HL)"
@@ -159,6 +183,25 @@ def detect_structure(df: pd.DataFrame) -> dict:
             structure = "MIXED"
             structure_detail = (f"Highs: {last_2_highs[0]:,.0f} → {last_2_highs[1]:,.0f} | "
                                 f"Lows: {last_2_lows[0]:,.0f} → {last_2_lows[1]:,.0f}")
+
+    # Live Break of Structure (BOS) override:
+    # If the current candle breaks below the last confirmed swing low, the old
+    # HH/HL structure is invalidated immediately (prevents lag during sharp drops).
+    if sl:
+        last_sl = sl[-1][1]
+        if latest_close < last_sl or latest_low < last_sl:
+            if "BEARISH" not in structure:
+                structure = "BEARISH (BOS/LL)"
+                structure_detail = f"Live break below swing low {last_sl:,.0f} (LTP {latest_close:,.0f})"
+
+    # Similarly, if price breaks above the last confirmed swing high, invalidate
+    # stale bearish LH/LL structure immediately.
+    if sh:
+        last_sh = sh[-1][1]
+        if latest_close > last_sh or latest_high > last_sh:
+            if "BULLISH" not in structure:
+                structure = "BULLISH (BOS/HH)"
+                structure_detail = f"Live break above swing high {last_sh:,.0f} (LTP {latest_close:,.0f})"
 
     # Price-based support/resistance from swing points
     price_supports = sorted(set(p for _, p in sl[-5:]), reverse=True) if sl else []
