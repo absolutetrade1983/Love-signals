@@ -861,6 +861,7 @@ def _render_confluence_box(candles15: pd.DataFrame, chain_df: pd.DataFrame,
         stt = store.get("active")
         if stt:
             st.markdown(f"**BUY {stt['opt']} {stt['strike']:.0f} @ ₹{stt['entry']:.2f}** | SL ₹{stt['sl']:.2f} | T1 ₹{stt['t1']:.2f} | T2 ₹{stt['t2']:.2f}")
+            st.caption(f"Generated: {stt.get('created_at', '--')} IST | Exit by {stt.get('exit_by', '--')} IST")
             if st.button("📝 Paper Trade Confluence", key="pt_confluence_box", type="primary"):
                 from paper_trading import place_order as _pt_box
                 _pt_box(expiry_date=expiry_date, strike=stt["strike"], option_type=stt["opt"],
