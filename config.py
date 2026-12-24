@@ -88,8 +88,8 @@ QUICK_HOLD_MIN = int(_get_secret("QUICK_HOLD_MIN", "15"))   # max hold time in m
 QUICK_ENTRY_START = _get_secret("QUICK_ENTRY_START", "09:25")  # no new trade before this
 QUICK_ENTRY_END = _get_secret("QUICK_ENTRY_END", "14:45")      # no new trade after this
 
-# 5-of-10 indicator confluence trade box
-CONFLUENCE_MIN_VOTES = int(_get_secret("CONFLUENCE_MIN_VOTES", "5"))   # indicators that must agree
+# 6-of-10 indicator confluence trade box
+CONFLUENCE_MIN_VOTES = int(_get_secret("CONFLUENCE_MIN_VOTES", "6"))   # indicators that must agree
 CONFLUENCE_CONFIRM_BARS = int(_get_secret("CONFLUENCE_CONFIRM_BARS", "2"))  # consecutive confirmations
 CONFLUENCE_STRIKE = _get_secret("CONFLUENCE_STRIKE", "ATM")            # ATM / ITM1 / OTM1
 CONFLUENCE_SL_POINTS = float(_get_secret("CONFLUENCE_SL_POINTS", "6.0"))
