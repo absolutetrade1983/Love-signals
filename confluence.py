@@ -1,7 +1,7 @@
-"""5-of-10 indicator confluence engine for the 'Confluence Trade' box.
+"""6-of-10 indicator confluence engine for the 'Confluence Trade' box.
 
 Pure logic (no Streamlit imports) so it can be tested on its own.
-A trade fires only when at least CONFLUENCE_MIN_VOTES indicators point the
+A trade fires only when at least 6 (CONFLUENCE_MIN_VOTES) indicators point the
 same way on the 15-min spot candles (plus OI/max-pain/futures where given)
 AND the signal persists for CONFLUENCE_CONFIRM_BARS consecutive refreshes.
 """
@@ -16,6 +16,7 @@ from price_action import detect_structure
 
 STORE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "confluence_trades.json")
 TICK = 0.05
+DEFAULT_MIN_VOTES = 6
 
 
 def _tick(x: float) -> float:
@@ -35,11 +36,18 @@ def _ema(s: pd.Series, span: int) -> pd.Series:
     return s.ewm(span=span, adjust=False).mean()
 
 
+def _resolve_min_votes(min_votes: int = None) -> int:
+    if min_votes is not None:
+        return int(min_votes)
+    cfg_val = getattr(config, "CONFLUENCE_MIN_VOTES", DEFAULT_MIN_VOTES)
+    return DEFAULT_MIN_VOTES if cfg_val is None else int(cfg_val)
+
+
 def compute_confluence(candles: pd.DataFrame, pcr_oi: float = None,
                        spot: float = 0.0, max_pain: float = 0.0,
                        futures_basis_pct: float = None,
                        min_votes: int = None) -> dict:
-    min_votes = config.CONFLUENCE_MIN_VOTES if min_votes is None else min_votes
+    min_votes = _resolve_min_votes(min_votes)
     empty = {"direction": None, "bull": 0, "bear": 0, "votes": [], "reason": ""}
     if candles is None or len(candles) < 30:
         empty["reason"] = "15-min candles kam hain (30 chahiye)"
@@ -255,6 +263,7 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
 
     gap_ok = now_ts - store.get("last_closed_ts", 0.0) >= config.CONFLUENCE_COOLDOWN_MIN * 60
     pending = store.get("pending_dir")
+    min_votes = _resolve_min_votes()
     if store.get("active") is None and pending and pending == direction:
         if not confirmed:
             store["last_block_reason"] = f"Confirmation pending ({store['confirm_count']}/{need_bars})"
@@ -288,7 +297,7 @@ def step(store: dict, *, direction: str, spot: float, strike_step: int,
             else:
                 store["last_block_reason"] = f"Option premium unavailable: {opt} {strike} — next refresh par retry hoga"
     elif not direction:
-        store["last_block_reason"] = "5+ same-direction indicator votes nahi hain"
+        store["last_block_reason"] = f"{min_votes}+ same-direction indicator votes nahi hain"
     elif store.get("active") is not None:
         store["last_block_reason"] = "Ek trade already active hai"
     elif store.get("pending_dir") is None:
