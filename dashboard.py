@@ -4,6 +4,25 @@ import json
 import os
 import sys
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+def _to_ist(dt):
+    if dt is None:
+        return None
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+    return dt.astimezone(_IST)
+
+def _fmt_ist_time(dt) -> str:
+    ist_dt = _to_ist(dt)
+    return ist_dt.strftime("%H:%M:%S") if ist_dt else "--:--:--"
 
 import numpy as np
 import pandas as pd
@@ -173,7 +192,7 @@ def _active_profile() -> dict:
 def _fetch_shared_data(fetcher: FyersDataFetcher, strike_count: int,
                        expiry_ts: str) -> dict | None:
     cache = st.session_state.get("_shared_data")
-    now = datetime.now()
+    now = datetime.now(_IST)
     index_name = _active_profile().get("name", "")
     if cache and (now - cache["fetch_time"]).total_seconds() < 2:
         if (cache.get("expiry_ts") == expiry_ts
@@ -277,7 +296,7 @@ def render_sidebar(fetcher: FyersDataFetcher) -> dict:
                     selected_expiry_date = e["date"]
                     break
         st.divider()
-        st.caption(f"Last refresh: {datetime.now().strftime('%H:%M:%S')}")
+        st.caption(f"Last refresh: {_fmt_ist_time(datetime.now(_IST))} IST")
 
     return {
         "strike_count": strike_count,
@@ -434,7 +453,7 @@ def render_volume_price(df: pd.DataFrame, spot: float):
 
 
 def _get_cached_vix_candles(fetcher: FyersDataFetcher) -> pd.DataFrame:
-    now = datetime.now()
+    now = datetime.now(_IST)
     cached_ts = st.session_state.get("_vix_candles_ts")
     if cached_ts and (now - cached_ts).total_seconds() < 300:
         cached = st.session_state.get("_vix_candles")
@@ -513,7 +532,7 @@ def render_multi_expiry_oi(fetcher: FyersDataFetcher, expiry_list: list[dict]):
     if chain1.empty:
         return
     cache_key, cache_ts_key = f"_multi_oi_{monthly['expiry']}", f"_multi_oi_ts_{monthly['expiry']}"
-    now = datetime.now()
+    now = datetime.now(_IST)
     chain2 = pd.DataFrame()
     if st.session_state.get(cache_ts_key) and (now - st.session_state[cache_ts_key]).total_seconds() < 300:
         chain2 = st.session_state.get(cache_key, pd.DataFrame())
@@ -568,7 +587,7 @@ def _get_cached_spot_candles(fetcher: FyersDataFetcher, resolution: str = "15", 
     _sfx = "" if resolution == "15" else f"_{resolution}"
     cache_key, cache_ts_key, cache_idx_key = f"_pa_spot_candles{_sfx}", f"_pa_spot_candles{_sfx}_ts", f"_pa_spot_candles{_sfx}_idx"
     profile = _active_profile()
-    now = datetime.now()
+    now = datetime.now(_IST)
     if (st.session_state.get(cache_ts_key)
             and (now - st.session_state[cache_ts_key]).total_seconds() < ttl_sec
             and st.session_state.get(cache_idx_key) == profile["name"]):
@@ -1071,7 +1090,7 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
     @st.fragment(run_every=timedelta(seconds=config.REFRESH_INTERVAL_SEC))
     def _live_data_refresh():
         provider = st.session_state.get("_live_data_provider")
-        now = datetime.now()
+        now = datetime.now(_IST)
         if provider is None:
             try:
                 live_spot = fetcher.get_spot_quote()
@@ -1079,7 +1098,7 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
             except Exception:
                 live_spot = spot
             render_spot_header(live_spot, index_name=_active_profile()["name"])
-            st.markdown(f"<div style='text-align:center;font-size:0.75rem;color:#94a3b8;margin-bottom:6px;'>● REST Mode • {now.strftime('%H:%M:%S')}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center;font-size:0.75rem;color:#94a3b8;margin-bottom:6px;'>● REST Mode • {_fmt_ist_time(now)} IST</div>", unsafe_allow_html=True)
             return
 
         last_rest = st.session_state.get("_last_rest_refresh")
@@ -1099,13 +1118,14 @@ def render_dashboard(fetcher: FyersDataFetcher, settings: dict):
             st.session_state["_expiry_data"] = latest["expiry_list"]
             render_spot_header(live_spot, index_name=_active_profile()["name"])
             status = provider.status()
-            age = (now - latest["fetch_time"]).total_seconds() if latest["fetch_time"] else 999
+            fetch_ist = _to_ist(latest["fetch_time"])
+            age = (now - fetch_ist).total_seconds() if fetch_ist else 999
             if not status["connected"]:
                 st.markdown("<div style='text-align:center;font-size:0.75rem;color:#ef4444;'>● WebSocket Disconnected — Reconnecting...</div>", unsafe_allow_html=True)
             elif age > config.LIVE_DATA_STALE_SEC:
                 st.markdown(f"<div style='text-align:center;font-size:0.75rem;color:#f59e0b;'>● Data {int(age)}s old • Check connection</div>", unsafe_allow_html=True)
             else:
-                st.markdown(f"<div style='text-align:center;font-size:0.75rem;color:#22c55e;'>● Live WebSocket Connected • {latest['fetch_time'].strftime('%H:%M:%S')}</div>", unsafe_allow_html=True)
+                st.markdown(f"<div style='text-align:center;font-size:0.75rem;color:#22c55e;'>● Live WebSocket Connected • {_fmt_ist_time(latest['fetch_time'])} IST</div>", unsafe_allow_html=True)
         else:
             render_spot_header(spot, index_name=_active_profile()["name"])
 
