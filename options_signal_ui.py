@@ -177,7 +177,7 @@ def render_options_signal_ui(chain, spot, trend=None, structure=None, composite_
         bias_color, bias_bg = "#f59e0b", "rgba(245,158,11,0.14)"
 
     gauge_score = int(composite_score) if composite_score is not None else confidence
-    why_text = reasons[0] if reasons else "Signal confidence threshold not reached"
+    why_text = " | ".join(reasons) if reasons else "Signal confidence threshold not reached"
 
     signal_time = _format_ist_timestamp(signal.get("timestamp"))
 
@@ -212,6 +212,11 @@ def render_options_signal_ui(chain, spot, trend=None, structure=None, composite_
         </div>
         """,
         unsafe_allow_html=True,
+    )
+
+    # Lightweight debug caption for troubleshooting NO TRADE gates
+    st.caption(
+        f"Debug: {signal.get('market_analysis')} | reasons={reasons}"
     )
 
     if action in ("BUY CE", "BUY PE") and contract and levels:
