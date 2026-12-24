@@ -18,8 +18,13 @@ MIN_VOLUME = 1000
 MIN_OI = 1000
 MAX_SPREAD_PCT = 3.0
 
-MIN_CONFIDENCE = 70
-MIN_CONFIRMATIONS = 3
+# Aligned with determine_market_bias() where 2 confirmations = 60 score
+MIN_CONFIDENCE = 60
+MIN_CONFIRMATIONS = 2
+
+# PCR bands
+PCR_BULL_THRESHOLD = 1.20
+PCR_BEAR_THRESHOLD = 0.85
 
 STOP_LOSS_PCT = 0.20
 TARGET_1_R = 1.5
@@ -305,10 +310,10 @@ def determine_market_bias(oi_analysis, price_action=None):
     pcr = oi_analysis.get("pcr")
 
     if pcr is not None:
-        if pcr >= 1.25:
+        if pcr >= PCR_BULL_THRESHOLD:
             bull += 1
             evidence.append(f"PCR {pcr}: put OI relatively stronger")
-        elif pcr <= 0.75:
+        elif pcr <= PCR_BEAR_THRESHOLD:
             bear += 1
             evidence.append(f"PCR {pcr}: call OI relatively stronger")
 
