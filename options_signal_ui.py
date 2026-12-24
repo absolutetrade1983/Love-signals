@@ -9,6 +9,25 @@ import streamlit as st
 import time
 import json
 import hashlib
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+def _format_ist_timestamp(raw_ts) -> str:
+    if not raw_ts:
+        return datetime.now(_IST).strftime("%d %b %Y, %I:%M:%S %p IST")
+    if isinstance(raw_ts, datetime):
+        dt = raw_ts
+    else:
+        s = str(raw_ts).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            return str(raw_ts)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+    return dt.astimezone(_IST).strftime("%d %b %Y, %I:%M:%S %p IST")
 
 from options_signal_engine import generate_options_signal
 from ai_analysis import ai_options_review
@@ -160,7 +179,7 @@ def render_options_signal_ui(chain, spot, trend=None, structure=None, composite_
     gauge_score = int(composite_score) if composite_score is not None else confidence
     why_text = reasons[0] if reasons else "Signal confidence threshold not reached"
 
-    signal_time = signal.get("timestamp") or time.strftime("%H:%M:%S")
+    signal_time = _format_ist_timestamp(signal.get("timestamp"))
 
     # Unified top summary card
     st.markdown(
